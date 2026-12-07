@@ -1,0 +1,991 @@
+% ============================================================
+% HPC Quest: guia gamificada de datos tabulares y computo paralelo
+% Compilar con: pdflatex Guia.tex  (dos pasadas)
+% ============================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[spanish,es-noquoting]{babel}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage[most]{tcolorbox}
+\usepackage{listings}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{pifont}
+\usepackage{amsmath}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
+
+\usetikzlibrary{positioning,shapes.geometric,arrows.meta}
+
+% ---------- Paleta rosada ----------
+\definecolor{RosaClaro}{HTML}{FFF0F5}
+\definecolor{RosaPolvo}{HTML}{F8BBD0}
+\definecolor{RosaChicle}{HTML}{FF80AB}
+\definecolor{RosaFuerte}{HTML}{E91E63}
+\definecolor{RosaProfundo}{HTML}{C2185B}
+\definecolor{Ciruela}{HTML}{880E4F}
+\definecolor{Carbon}{HTML}{3B2030}
+
+\color{Carbon}
+\pagecolor{white}
+
+% ---------- Contador global de experiencia ----------
+\newcounter{XpTotal}
+\newcommand{\GanarXp}[1]{\addtocounter{XpTotal}{#1}}
+
+\newcommand{\EtiquetaXp}[1]{%
+  \tikz[baseline=(N.base)]\node[fill=RosaFuerte,text=white,rounded corners=3pt,
+  inner sep=2.5pt,font=\scriptsize\bfseries](N){+#1~XP};}
+
+\newcommand{\Insignia}[1]{%
+  \tikz[baseline=(N.base)]\node[draw=Ciruela,fill=RosaPolvo,text=Ciruela,
+  rounded corners=7pt,inner sep=3.5pt,font=\small\bfseries](N){\ding{72}~#1};}
+
+% ---------- Entornos de juego ----------
+% Mision: contenido principal de una leccion. Parametros: titulo y XP
+\newenvironment{Mision}[2]{%
+  \GanarXp{#2}%
+  \begin{tcolorbox}[enhanced,breakable,colback=RosaClaro,colframe=RosaProfundo,
+    boxrule=0.9pt,arc=4pt,left=8pt,right=8pt,top=6pt,bottom=6pt,
+    title={\ding{70}~Misión: #1\hfill\EtiquetaXp{#2}},
+    fonttitle=\bfseries,coltitle=white,
+    drop fuzzy shadow=RosaPolvo]%
+}{\end{tcolorbox}\vspace{4pt}}
+
+% Pista: dato clave o truco
+\newenvironment{Pista}{%
+  \begin{tcolorbox}[enhanced,breakable,colback=white,colframe=RosaChicle,
+    boxrule=0.6pt,arc=3pt,left=6pt,right=6pt,top=3pt,bottom=3pt,
+    borderline west={3pt}{0pt}{RosaFuerte},
+    title={\ding{228}~Pista},fonttitle=\bfseries\small,coltitle=Ciruela,
+    colbacktitle=RosaPolvo]%
+}{\end{tcolorbox}}
+
+% Jefe: cuestionario al final de cada mundo. Parametros: titulo y XP
+\newenvironment{Jefe}[2]{%
+  \GanarXp{#2}%
+  \begin{tcolorbox}[enhanced,breakable,colback=Ciruela!6,colframe=Ciruela,
+    boxrule=1.2pt,arc=6pt,left=8pt,right=8pt,
+    title={\ding{169}~Jefe de mundo: #1\hfill\EtiquetaXp{#2}},
+    fonttitle=\bfseries,coltitle=white]%
+}{\end{tcolorbox}\vspace{4pt}}
+
+% ---------- Codigo ----------
+\lstdefinestyle{CodigoRosa}{
+  language=Python,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{RosaProfundo}\bfseries,
+  commentstyle=\color{Ciruela}\itshape,
+  stringstyle=\color{RosaFuerte},
+  backgroundcolor=\color{white},
+  frame=single,
+  rulecolor=\color{RosaChicle},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  extendedchars=true,
+  literate={á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1
+           {Á}{{\'A}}1 {É}{{\'E}}1 {Í}{{\'I}}1 {Ó}{{\'O}}1 {Ú}{{\'U}}1
+           {ñ}{{\~n}}1 {Ñ}{{\~N}}1 {ü}{{\"u}}1 {¿}{{?`}}1 {¡}{{!`}}1
+}
+\lstset{style=CodigoRosa}
+
+% ---------- Formato de secciones y listas ----------
+\titleformat{\section}[block]
+  {\color{RosaProfundo}\Large\bfseries}
+  {\thesection}{0.6em}{}
+  [{\color{RosaChicle}\titlerule[1.2pt]}]
+\titleformat{\subsection}[block]
+  {\color{Ciruela}\large\bfseries}{\thesubsection}{0.5em}{}
+
+\setlist[itemize]{label=\textcolor{RosaFuerte}{\ding{117}},leftmargin=1.4em,itemsep=2pt,topsep=3pt}
+\setlist[enumerate]{label=\textcolor{RosaFuerte}{\bfseries\arabic*.},leftmargin=1.6em,itemsep=2pt,topsep=3pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.6pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{RosaChicle}\leaders\hrule height \headrulewidth\hfill}}
+\fancyhead[L]{\color{RosaProfundo}\small\bfseries HPC Quest}
+\fancyhead[R]{\color{Ciruela}\small Datos tabulares y cómputo paralelo}
+\fancyfoot[C]{\color{RosaProfundo}\thepage}
+
+\begin{document}
+
+% ============================================================
+% PORTADA
+% ============================================================
+\begin{titlepage}
+\begin{tikzpicture}[remember picture,overlay]
+  \fill[RosaPolvo] (current page.north west) rectangle ([yshift=-9cm]current page.north east);
+  \fill[RosaChicle!60] ([yshift=-9cm]current page.north west) rectangle ([yshift=-9.4cm]current page.north east);
+  \foreach \X/\Y/\R in {2/-2/0.7,17/-1.5/0.5,19/-6/0.9,4/-7.5/0.4,12/-7/0.6}{
+    \fill[white,opacity=0.35] ([xshift=\X cm,yshift=\Y cm]current page.north west) circle (\R);
+  }
+\end{tikzpicture}
+\vspace*{2.2cm}
+\begin{center}
+  {\fontsize{40}{44}\selectfont\bfseries\color{Ciruela} HPC Quest}\\[10pt]
+  {\Large\color{RosaProfundo}\bfseries Aventura gamificada de datos tabulares\\ y cómputo de alto rendimiento}\\[1.6cm]
+  \Insignia{Nivel 1: Principiante}\quad\Insignia{Nivel 2: Explorador}\quad\Insignia{Nivel 3: Maestro}
+\end{center}
+\vspace{3.6cm}
+\begin{tcolorbox}[colback=RosaClaro,colframe=RosaProfundo,arc=6pt,boxrule=1pt]
+\textbf{Contenido de la aventura}
+\begin{itemize}
+  \item \textbf{Mundo 1} · Introducción al HPC (presentaciones de Josef Ruzicka).
+  \item \textbf{Mundo 2} · Datos tabulares con Arrow y Polars (lecciones 00, 01 y 02 de Luis Carlos N. Todd).
+  \item \textbf{Mundo 3} · Numba, hilos y el clúster Kabré (lecciones 00, 01 y 02 de Christian Asch).
+\end{itemize}
+\end{tcolorbox}
+\vfill
+\begin{center}\color{RosaProfundo}\small Costa Rica High Performance Computing School · 2026\end{center}
+\end{titlepage}
+
+% ============================================================
+% COMO JUGAR
+% ============================================================
+\section*{Cómo jugar}
+\addcontentsline{toc}{section}{Cómo jugar}
+
+Este documento convierte tres sesiones del curso en una aventura. Cada
+\textbf{misión} es una lección, cada \textbf{jefe de mundo} es un
+cuestionario y cada \textbf{insignia} confirma que dominas el tema.
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Elemento} & \textbf{Qué es} & \textbf{Cómo se gana}\\
+\midrule
+\EtiquetaXp{50} & Puntos de experiencia & Completando misiones y jefes\\
+\Insignia{Insignia} & Logro de mundo & Superando al jefe del mundo\\
+\ding{228}~Pista & Dato clave & Léela antes del jefe\\
+\ding{169}~Jefe & Cuestionario & Responde sin mirar; verifica al final\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection*{Mapa de la aventura}
+\begin{center}
+\begin{tikzpicture}[
+  Mundo/.style={circle,draw=Ciruela,fill=RosaPolvo,minimum size=1.5cm,font=\bfseries,text=Ciruela,line width=1pt,align=center},
+  Final/.style={star,star points=7,draw=Ciruela,fill=RosaFuerte,minimum size=1.9cm,font=\bfseries\small,text=white,align=center},
+  Camino/.style={-{Stealth},line width=1.6pt,RosaChicle}]
+  \node[Mundo] (A) {Mundo\\1};
+  \node[Mundo,right=1.6cm of A] (B) {Mundo\\2};
+  \node[Mundo,right=1.6cm of B] (C) {Mundo\\3};
+  \node[Final,right=1.6cm of C] (D) {Jefe\\final};
+  \draw[Camino] (A)--(B); \draw[Camino] (B)--(C); \draw[Camino] (C)--(D);
+  \node[below=2pt of A,font=\scriptsize] {Fundamentos HPC};
+  \node[below=2pt of B,font=\scriptsize] {Arrow y Polars};
+  \node[below=2pt of C,font=\scriptsize] {Numba e hilos};
+\end{tikzpicture}
+\end{center}
+
+\begin{Pista}
+Todo el código de esta guía sigue las reglas del proyecto: nombres en inglés,
+comentarios en español y variables en formato \texttt{VariableNueva}.
+\end{Pista}
+
+\tableofcontents
+\clearpage
+
+% ============================================================
+% MUNDO 1: JOSEF RUZICKA
+% ============================================================
+\section{Mundo 1 · Fundamentos del HPC}
+
+\emph{Fuente: «Introduction to High Performance Computing», Josef Ruzicka,
+Costa Rica High Performance Computing School, 2026.}
+
+\begin{Mision}{¿Qué es HPC?}{50}
+El \textbf{cómputo de alto rendimiento} aplica supercomputadoras a problemas
+demasiado grandes para una computadora común o que tardarían demasiado.
+Tiene tres componentes que deben ir juntos:
+\begin{itemize}
+  \item \textbf{Modelos matemáticos}: describen el fenómeno.
+  \item \textbf{Software}: implementa los modelos.
+  \item \textbf{Hardware}: los ejecuta a gran escala.
+\end{itemize}
+El HPC se suma a la teoría y a la experimentación como tercer pilar del
+descubrimiento: la \textbf{simulación}. Es el \emph{computescopio} que se
+une al telescopio y al microscopio.
+\end{Mision}
+
+\begin{Mision}{Línea del tiempo}{40}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \draw[RosaChicle,line width=2pt] (0,0) -- (14.5,0);
+  \foreach \X/\T/\P in {
+    0.8/{1881--1953}/above,
+    3.4/{1905--1998}/below,
+    6.0/{1925--1996}/above,
+    8.6/{1968}/below,
+    11.0/{2009}/above,
+    13.6/{2024--26}/below}{
+    \fill[RosaFuerte] (\X,0) circle (0.12);
+    \node[\P=4pt,font=\scriptsize\bfseries,text=Ciruela] at (\X,0) {\T};
+  }
+  \node[above=22pt,font=\scriptsize,align=center] at (0.8,0)  {Richardson:\\predicción del\\clima con EDP};
+  \node[below=22pt,font=\scriptsize,align=center] at (3.4,0)  {Flowers:\\Colossus\\(Segunda Guerra)};
+  \node[above=22pt,font=\scriptsize,align=center] at (6.0,0)  {Cray:\\CDC 6600,\\«padre del HPC»};
+  \node[below=22pt,font=\scriptsize,align=center] at (8.6,0)  {IBM 1620\\«Matilde»,\\UCR};
+  \node[above=22pt,font=\scriptsize,align=center] at (11.0,0) {Kabré,\\CNCA};
+  \node[below=22pt,font=\scriptsize,align=center] at (13.6,0) {Women in HPC\\y HPC@UCR};
+\end{tikzpicture}
+\end{center}
+Lewis Fry Richardson fue pionero en usar ecuaciones diferenciales parciales
+para predecir el tiempo. Thomas Flowers diseñó Colossus para descifrar
+códigos alemanes. Seymour Cray creó Cray Research y diseñó el CDC 6600.
+\end{Mision}
+
+\begin{Mision}{Anatomía de un clúster}{60}
+La jerarquía física, de mayor a menor:
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Nivel} & \textbf{Descripción}\\
+\midrule
+Clúster & Conjunto de muchos nodos de cómputo\\
+Rack & Gabinete que contiene varios nodos\\
+Nodo & Computadora con procesadores y memoria; puede incluir GPU\\
+Zócalo (\emph{socket}) & Procesador multinúcleo\\
+Núcleo (\emph{core}) & Unidad de procesamiento independiente\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{¿Por qué multinúcleo?} Subir la frecuencia del reloj tiene un límite:
+la potencia eléctrica crece con el \emph{cubo} de la frecuencia y genera
+más calor. La ley de Moore (crecimiento exponencial de la densidad de
+transistores) hoy solo se sostiene con la técnica multinúcleo.
+
+\begin{center}
+\begin{tikzpicture}[Caja/.style={draw=Ciruela,rounded corners=6pt,line width=1pt},
+  Rotulo/.style={anchor=north west,font=\scriptsize\bfseries,text=Ciruela}]
+  \draw[Caja,fill=RosaClaro] (0,0) rectangle (12,4.3);
+  \node[Rotulo] at (0.1,4.25) {Clúster};
+  \draw[Caja,fill=RosaPolvo!50] (0.3,0.25) rectangle (9.0,3.95);
+  \node[Rotulo] at (0.4,3.9) {Rack};
+  \draw[Caja,fill=RosaPolvo!25] (9.3,0.25) rectangle (11.7,3.95);
+  \node[Rotulo] at (9.4,3.9) {Otros racks};
+  \node[font=\Large\bfseries,text=RosaChicle] at (10.5,1.9) {\ldots};
+  \draw[Caja,fill=white] (0.6,0.55) rectangle (4.7,3.45);
+  \node[Rotulo] at (0.7,3.4) {Nodo};
+  \draw[Caja,fill=white,draw=RosaProfundo] (4.9,0.55) rectangle (8.7,3.45);
+  \node[Rotulo] at (5.0,3.4) {Nodo};
+  \draw[Caja,fill=RosaClaro] (0.9,0.85) rectangle (4.4,2.85);
+  \node[Rotulo] at (1.0,2.8) {Zócalo};
+  \foreach \K in {0,1,2,3}{
+    \fill[RosaFuerte,rounded corners=2pt] ({1.1+0.8*\K},1.05) rectangle ({1.65+0.8*\K},1.6);
+    \fill[RosaFuerte,rounded corners=2pt] ({1.1+0.8*\K},1.75) rectangle ({1.65+0.8*\K},2.3);
+  }
+  \node[font=\tiny,text=Ciruela] at (2.65,0.72) {núcleos};
+  \fill[RosaChicle!60,rounded corners=3pt] (5.2,1.0) rectangle (8.4,2.6);
+  \node[font=\tiny,text=Ciruela] at (6.8,1.8) {GPU opcional};
+\end{tikzpicture}
+\end{center}
+\end{Mision}
+
+\begin{Mision}{Paralelismo y memoria}{60}
+\textbf{Cómputo paralelo} es usar varias entidades de procesamiento,
+\emph{fuertemente acopladas}, para resolver un único problema y mejorar el
+rendimiento. Se da en dos niveles:
+\begin{itemize}
+  \item \textbf{ILP} (nivel de instrucción): \emph{pipelining}, ejecución fuera de orden,
+        operaciones vectoriales, especulación y predicción de saltos.
+  \item \textbf{TLP} (nivel de hilo): ejecución concurrente de varios hilos.
+\end{itemize}
+La arquitectura de \textbf{von Neumann} tiene unidad de control, ALU y
+memoria. Su cuello de botella es el \textbf{muro de memoria}: acceder a
+registros es órdenes de magnitud más rápido que acceder a memoria. Se
+mitiga con caché, \emph{prefetching} y multihilo.
+
+En memoria compartida existen dos modelos: \textbf{UMA} (todos los
+procesadores acceden con el mismo ancho de banda y latencia) y
+\textbf{ccNUMA} (la memoria está repartida físicamente y el acceso depende
+de la distancia).
+\end{Mision}
+
+\begin{Mision}{Escalabilidad: Amdahl y Gustafson}{80}
+\textbf{Escalado fuerte}: el problema es fijo y se añaden unidades de
+cómputo. \textbf{Escalado débil}: el problema crece con las unidades.
+
+Si una fracción $s$ del trabajo es serial y el resto se paraleliza en $p$ partes:
+\[
+  S_p=\frac{1}{\,s+\dfrac{1-s}{p}\,}\;\xrightarrow{p\to\infty}\;\frac{1}{s}
+  \qquad\text{(ley de Amdahl)}
+\]
+\[
+  S_p = p-s\,(p-1)
+  \qquad\text{(ley de Gustafson, con trabajo paralelo creciente)}
+\]
+\begin{center}
+\begin{tabular}{@{}cccc@{}}
+\toprule
+$s$ & $p=4$ & $p=16$ & $p\to\infty$\\
+\midrule
+0.10 & 3.08 & 6.40 & 10\\
+0.05 & 3.48 & 9.14 & 20\\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[width=11.5cm,height=6.2cm,xmin=1,xmax=64,ymin=0,ymax=24,
+  xtick={1,8,16,32,48,64},xlabel={Unidades de cómputo $p$},
+  ylabel={Aceleración $S_p$},grid=both,grid style={RosaPolvo!60},
+  legend pos=north west,legend style={font=\scriptsize,fill=RosaClaro,draw=RosaChicle},
+  domain=1:64,samples=60,thick]
+  \addplot[dashed,color=Carbon] {x};
+  \addlegendentry{ideal}
+  \addplot[color=RosaChicle] {1/(0.20+0.80/x)};
+  \addlegendentry{$s=0.20$}
+  \addplot[color=RosaFuerte] {1/(0.10+0.90/x)};
+  \addlegendentry{$s=0.10$}
+  \addplot[color=Ciruela] {1/(0.05+0.95/x)};
+  \addlegendentry{$s=0.05$}
+\end{axis}
+\end{tikzpicture}
+\end{center}
+\end{Mision}
+
+\begin{Pista}
+Amdahl es la «maldición» del escalado fuerte: con $10\,\%$ de trabajo
+serial nunca superarás $10\times$, sin importar cuántos núcleos uses.
+Gustafson es la «bendición» del escalado débil.
+\end{Pista}
+
+\begin{Jefe}{Guardián del clúster}{100}
+\begin{enumerate}
+  \item ¿Cuáles son los tres componentes del HPC?
+  \item Ordena de mayor a menor: núcleo, nodo, clúster, zócalo.
+  \item ¿Qué es el muro de memoria y cómo se mitiga?
+  \item Con $s=0.2$, ¿cuál es el máximo teórico de aceleración según Amdahl?
+\end{enumerate}
+\end{Jefe}
+\begin{center}\Insignia{Cartógrafo del Clúster}\end{center}
+
+% ============================================================
+% MUNDO 2: LUIS CARLOS N. TODD
+% ============================================================
+\clearpage
+\section{Mundo 2 · Datos tabulares con Arrow y Polars}
+
+\emph{Fuente: presentación 00, cuaderno 01 (PyArrow) y cuaderno 02 (Polars) de
+Luis Carlos N. Todd, CeNAT.}
+
+\begin{Mision}{Lección 00 · Todo termina como una tabla}{50}
+Los logs, los sensores, las transacciones y las simulaciones producen
+tablas con millones de filas. Una tabla tiene \textbf{filas}
+(observaciones), \textbf{columnas} (variables de un solo tipo) y un
+\textbf{esquema} (nombres y tipos).
+
+El \textbf{análisis exploratorio} (EDA, Tukey 1977) es un ciclo
+iterativo: pregunta $\to$ consulta $\to$ nueva pregunta.
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Pregunta} & \textbf{Operación}\\
+\midrule
+¿Tipos y nulos? & esquema\\
+¿Distribución? & \texttt{describe()}\\
+¿Atípicos? & filtro\\
+¿Almuerzo vs.\ puntaje? & \texttt{group\_by} y media\\
+¿Lectura vs.\ escritura? & correlación\\
+\bottomrule
+\end{tabular}
+\end{center}
+El patrón es siempre el mismo: pocas columnas, todas las filas, reducidas
+a pocos números.
+\end{Mision}
+
+\begin{Mision}{Lección 00 · Memoria por filas o por columnas}{70}
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & \textbf{Por filas} & \textbf{Por columnas}\\
+\midrule
+Ejemplos & CSV, PostgreSQL & Arrow, Polars, Parquet\\
+Lectura de una columna & saltos en memoria & un bloque contiguo\\
+Costo & --- & actualizar una fila\\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{center}
+\begin{tikzpicture}[Celda/.style={draw=RosaProfundo,minimum width=0.78cm,minimum height=0.6cm,font=\scriptsize,inner sep=1pt},
+  Math/.style={Celda,fill=RosaFuerte,text=white,font=\scriptsize\bfseries},
+  Otra/.style={Celda,fill=RosaClaro}]
+  \node[anchor=east,font=\scriptsize\bfseries,text=Ciruela] at (-0.5,0) {Por filas};
+  \foreach \I/\T/\S in {0/F/Otra,1/S/Otra,2/72/Math,3/F/Otra,4/S/Otra,5/69/Math,
+                        6/F/Otra,7/S/Otra,8/90/Math,9/M/Otra,10/L/Otra,11/47/Math}{
+    \node[\S] at ({\I*0.78},0) {\T};
+  }
+  \foreach \A/\B in {2/5,5/8,8/11}{
+    \draw[-{Stealth},thick,RosaFuerte] ({\A*0.78},0.4) to[bend left=55] ({\B*0.78},0.4);
+  }
+  \node[font=\scriptsize,text=Ciruela] at (6.2,1.05) {saltos entre valores de matemática};
+  \node[anchor=east,font=\scriptsize\bfseries,text=Ciruela] at (-0.5,-1.5) {Por columnas};
+  \foreach \I/\T/\S in {0/F/Otra,1/F/Otra,2/F/Otra,3/M/Otra,4/S/Otra,5/S/Otra,
+                        6/S/Otra,7/L/Otra,8/72/Math,9/69/Math,10/90/Math,11/47/Math}{
+    \node[\S] at ({\I*0.78},-1.5) {\T};
+  }
+  \draw[RosaFuerte,thick] ({8*0.78-0.39},-2.0) -- ({11*0.78+0.39},-2.0)
+    node[midway,below,font=\scriptsize,text=Ciruela] {un bloque contiguo};
+\end{tikzpicture}\\[2pt]
+{\scriptsize F/M: género; S: almuerzo estándar; L: libre o reducido. En rosa fuerte, la columna de matemática.}
+\end{center}
+La jerarquía de memoria explica por qué importa: L1 $\sim$1~ns,
+L2 $\sim$4~ns, L3 $\sim$10--40~ns, RAM $\sim$100~ns, SSD
+$\sim$10--100~\textmu s. Se lee en líneas de 64~B, así que lo secuencial es
+rápido y lo aleatorio es lento.
+
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[ybar,ymode=log,ymin=0.5,ymax=400000,width=11cm,height=5.4cm,
+  symbolic x coords={L1,L2,L3,RAM,SSD},xtick=data,bar width=18pt,
+  ylabel={Latencia (ns, escala log)},enlarge x limits=0.15,
+  nodes near coords,every node near coord/.append style={font=\scriptsize,text=Ciruela},
+  axis lines*=left,ymajorgrids,grid style={RosaPolvo}]
+  \addplot[fill=RosaFuerte,draw=Ciruela] coordinates {(L1,1)(L2,4)(L3,25)(RAM,100)(SSD,50000)};
+\end{axis}
+\end{tikzpicture}\\[2pt]
+{\scriptsize Valores representativos de la presentación (L3: 10--40~ns; SSD: 10--100~$\mu$s).}
+\end{center}
+
+\textbf{Ventajas del formato columnar:} leer solo lo necesario (3 de 100
+columnas $\approx 3\,\%$ de los datos), mejor uso de caché, instrucciones
+SIMD (4--16 valores por instrucción), mejor compresión y paralelismo por
+trozos de columna.
+
+\textbf{Suma en árbol.} Para promediar la columna de 8 valores
+$72,69,90,47,76,71,88,40$ con 4 núcleos:
+\[
+  (141,137,147,128)\to(278,275)\to 553,\qquad \bar{x}=\tfrac{553}{8}=69.125
+\]
+Son $\log_2 n$ pasos en lugar de $n-1$. La misma idea sirve para
+\texttt{sum}, \texttt{count}, \texttt{min}, \texttt{max} y \texttt{mean}.
+
+\begin{center}
+\begin{tikzpicture}[Hoja/.style={draw=Ciruela,fill=RosaClaro,minimum width=1cm,minimum height=0.6cm,font=\scriptsize},
+  Suma/.style={draw=Ciruela,fill=RosaPolvo,minimum width=1cm,minimum height=0.6cm,font=\scriptsize\bfseries},
+  Raiz/.style={draw=Ciruela,fill=RosaFuerte,text=white,minimum width=1.2cm,minimum height=0.7cm,font=\small\bfseries},
+  Lin/.style={RosaChicle,thick}]
+  \foreach \I/\V in {0/72,1/69,2/90,3/47,4/76,5/71,6/88,7/40}{
+    \node[Hoja] (H\I) at ({\I*1.5},0) {\V};
+  }
+  \foreach \J/\V/\A/\B in {0/141/0/1,1/137/2/3,2/147/4/5,3/128/6/7}{
+    \node[Suma] (S\J) at ({\J*3+0.75},1.2) {\V};
+    \draw[Lin] (H\A)--(S\J); \draw[Lin] (H\B)--(S\J);
+  }
+  \foreach \J/\V/\A/\B in {0/278/0/1,1/275/2/3}{
+    \node[Suma] (T\J) at ({\J*6+2.25},2.4) {\V};
+    \draw[Lin] (S\A)--(T\J); \draw[Lin] (S\B)--(T\J);
+  }
+  \node[Raiz] (R) at (5.25,3.6) {553};
+  \draw[Lin] (T0)--(R); \draw[Lin] (T1)--(R);
+  \node[anchor=west,font=\scriptsize,text=Ciruela] at (11.4,0) {datos};
+  \node[anchor=west,font=\scriptsize,text=Ciruela] at (11.4,1.2) {paso 1: 4 núcleos};
+  \node[anchor=west,font=\scriptsize,text=Ciruela] at (11.4,2.4) {paso 2: 2 núcleos};
+  \node[anchor=west,font=\scriptsize,text=Ciruela] at (11.4,3.6) {paso 3: 1 núcleo};
+\end{tikzpicture}
+\end{center}
+\end{Mision}
+
+\begin{Mision}{Lección 01 · PyArrow: buffers, kernels y zero-copy}{80}
+Arrow es una \textbf{especificación} de formato columnar en memoria
+independiente del lenguaje; \texttt{pyarrow} es su implementación en
+Python. Un arreglo Arrow es inmutable, tiene un tipo fijo y vive en
+\emph{buffers} contiguos:
+\begin{itemize}
+  \item \textbf{Validez}: un bit por valor (1 es válido, 0 es nulo).
+  \item \textbf{Offsets} y \textbf{datos}: así se guardan los strings.
+  \item Un entero de Python ocupa unos 36~B dispersos; en Arrow, 8~B contiguos.
+\end{itemize}
+\begin{lstlisting}
+import numpy as np
+import pyarrow as pa
+
+ArrayValues = pa.array([1, None, 3], type=pa.int64())
+# El primer buffer es el bitmap de validez
+ValidityBits = ArrayValues.buffers()[0].to_pybytes()[0]
+# Vista sin copia del buffer de datos
+DataView = np.frombuffer(ArrayValues.buffers()[1], dtype=np.int64)
+\end{lstlisting}
+El cuaderno compara tres formas de sumar 10 millones de enteros: un bucle
+de Python, NumPy y el kernel compilado \texttt{pc.sum}. Regla de oro:
+\emph{evita los bucles de Python sobre datos}. Luego recorre
+tablas (esquema, proyección, filtro, agregación) y Parquet, y pasa datos a
+Polars \textbf{sin copiar}.
+\end{Mision}
+
+\begin{Pista}
+Arrow en memoria es para cómputo rápido y acceso aleatorio $O(1)$; Parquet
+en disco es almacenamiento compacto, siempre comprimido y por bloques. El
+flujo típico es Parquet/CSV $\to$ Arrow $\to$ Polars/DuckDB $\to$ Parquet.
+\end{Pista}
+
+\begin{center}
+\begin{tikzpicture}[Etapa/.style={draw=Ciruela,rounded corners=5pt,fill=RosaClaro,minimum width=2.7cm,
+    minimum height=1cm,align=center,font=\footnotesize\bfseries,line width=0.9pt},
+  Flecha/.style={-{Stealth},line width=1.4pt,RosaFuerte}]
+  \node[Etapa] (A) {Parquet / CSV\\{\scriptsize disco}};
+  \node[Etapa,fill=RosaFuerte,text=white,right=1.5cm of A] (B) {Arrow\\{\scriptsize memoria columnar}};
+  \node[Etapa,right=1.5cm of B] (C) {Polars / DuckDB\\{\scriptsize cómputo}};
+  \node[Etapa,right=1.5cm of C] (D) {Parquet\\{\scriptsize resultado}};
+  \draw[Flecha] (A)--(B); \draw[Flecha] (B)--(C) node[midway,above,font=\tiny,text=Ciruela] {zero-copy};
+  \draw[Flecha] (C)--(D);
+\end{tikzpicture}
+\end{center}
+
+\begin{Mision}{Lección 02 · Polars: expresiones, lazy y EDA}{90}
+Polars está escrito en Rust sobre memoria Arrow; es multihilo y usa SIMD
+por defecto. Una \textbf{expresión} describe \emph{qué} calcular y se
+evalúa en un \textbf{contexto}:
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Contexto} & \textbf{Resultado}\\
+\midrule
+\texttt{select} & solo las columnas calculadas\\
+\texttt{with\_columns} & la tabla más columnas nuevas\\
+\texttt{filter} & las filas donde la expresión es verdadera\\
+\texttt{group\_by().agg()} & una fila por grupo\\
+\texttt{.over()} & agrega por grupo sin colapsar filas\\
+\bottomrule
+\end{tabular}
+\end{center}
+Las expresiones de un mismo contexto se ejecutan en paralelo. Con
+\texttt{scan\_csv} el modo \textbf{lazy} arma un plan y \texttt{explain()}
+muestra el plan optimizado, con el filtro y las columnas necesarias
+empujados hasta el lector:
+\begin{lstlisting}
+import polars as pl
+
+LazyQuery = (
+    pl.scan_csv("data/StudentsPerformance.csv")
+    .filter(pl.col("gender") == "female")
+    .group_by("lunch")
+    .agg(pl.col("math score").mean().alias("MeanMath"))
+    .sort("MeanMath")
+)
+print(LazyQuery.explain())   # plan optimizado
+ResultTable = LazyQuery.collect()   # ejecución real
+\end{lstlisting}
+\textbf{Hallazgos del EDA} (1000 estudiantes, \emph{Students Performance}):
+lectura y escritura se correlacionan cerca de 0.95 y matemática cerca de
+0.8; el almuerzo marca la mayor brecha en matemática ($\sim$11 puntos) y en
+aprobación ($44\,\%$ frente a $70\,\%$); el curso de preparación se asocia
+con mejores puntajes, sobre todo en escritura ($\sim$10 puntos).
+\end{Mision}
+
+\begin{Jefe}{Reina de las columnas}{100}
+\begin{enumerate}
+  \item ¿Por qué el formato columnar acelera el promedio de una columna?
+  \item ¿Cuántos pasos necesita una suma en árbol de 1024 valores?
+  \item ¿Qué contiene el primer buffer de un arreglo Arrow?
+  \item ¿Qué diferencia hay entre \texttt{scan\_csv} y \texttt{read\_csv}?
+\end{enumerate}
+\end{Jefe}
+\begin{center}\Insignia{Maestro Columnar}\end{center}
+
+% ============================================================
+% MUNDO 3: CHRISTIAN ASCH
+% ============================================================
+\clearpage
+\section{Mundo 3 · Numba, hilos y Kabré}
+
+\emph{Fuente: cuaderno 00 y unidades 01 (\texttt{cpu-numba}) y 02
+(\texttt{cpu-threads}) de Christian Asch.}
+
+\begin{Mision}{Lección 00 · Preparar la cuenta de Kabré}{30}
+El cuaderno corre con el kernel \textbf{Python 3} por defecto. Se ejecuta
+\emph{una sola vez}:
+\begin{lstlisting}[language=bash]
+!bash jobs/kabre/setup-ondemand.sh
+\end{lstlisting}
+Tarda unos cuatro minutos y termina con \texttt{done}. Después abre una
+lección y elige el kernel \textbf{Course (Python4HPC)}; si no aparece,
+recarga el navegador. Si hay un error, copia las últimas líneas y
+muéstralas a quien imparte la sesión.
+\end{Mision}
+
+\begin{Mision}{Lección 01 · Compilar ciclos con Numba}{100}
+El paso de calor en NumPy hace unas siete pasadas por arreglos del tamaño
+de la malla. Un ciclo compilado lee cada valor una vez y escribe cada
+resultado una vez, y mueve muchos menos bytes.
+\begin{itemize}
+  \item \textbf{\texttt{@numba.njit}} compila en la primera llamada,
+        especializado por tipos de argumento.
+  \item \textbf{Orden de ciclos}: el ciclo interno debe recorrer la dimensión
+        contigua en memoria (\texttt{j} en orden C).
+  \item \textbf{Compilar frente a régimen estacionario}: reporta ambos por
+        separado. Un dtype nuevo o un proceso nuevo recompilan, salvo con
+        \texttt{cache=True}.
+  \item \textbf{\texttt{prange}} solo es correcto si las iteraciones son
+        independientes. Actualizar en el mismo arreglo produce una
+        \emph{condición de carrera}: números incorrectos y sin error.
+  \item Una reducción paralela suma en otro orden y puede diferir en los últimos bits.
+\end{itemize}
+\begin{lstlisting}
+import numba
+
+@numba.njit(parallel=True, cache=True)
+def StepHeat(Grid, Output, Ratio):
+    Rows, Cols = Grid.shape
+    for I in numba.prange(1, Rows - 1):   # iteraciones independientes
+        for J in range(1, Cols - 1):      # ciclo interno contiguo
+            Output[I, J] = Grid[I, J] + Ratio * (
+                Grid[I + 1, J] + Grid[I - 1, J]
+                + Grid[I, J + 1] + Grid[I, J - 1] - 4.0 * Grid[I, J]
+            )   # lee de Grid y escribe en Output: sin carrera
+\end{lstlisting}
+\end{Mision}
+
+\begin{Pista}
+En mallas pequeñas más hilos pueden ir \emph{más lento}: despertar hilos
+cuesta tanto como el trabajo. En mallas grandes la aceleración queda por
+debajo del número de hilos porque el paso está limitado por el ancho de
+banda de memoria.
+\end{Pista}
+
+\begin{center}
+\begin{minipage}{0.48\linewidth}\centering
+\begin{tikzpicture}
+\begin{axis}[ybar,width=\linewidth,height=4.6cm,symbolic x coords={n1,n2,n3,n4,n5},xticklabels={1,2,3,4,5},xtick=data,
+  xlabel={Llamada},ylabel={Tiempo relativo},ymin=0,ymax=110,yticklabels={},
+  axis lines*=left,bar width=12pt,title={\scriptsize Compilar y régimen estacionario}]
+  \addplot[fill=RosaFuerte,draw=Ciruela] coordinates {(n1,100)(n2,5)(n3,5)(n4,5)(n5,5)};
+\end{axis}
+\end{tikzpicture}
+\end{minipage}\hfill
+\begin{minipage}{0.48\linewidth}\centering
+\begin{tikzpicture}
+\begin{axis}[width=\linewidth,height=4.6cm,xmin=1,xmax=16,ymin=0,ymax=16,
+  xlabel={Hilos},ylabel={Aceleración},yticklabels={},grid=both,grid style={RosaPolvo!60},
+  domain=1:16,samples=40,thick,title={\scriptsize Límite por ancho de banda},
+  legend style={font=\tiny,fill=RosaClaro,draw=RosaChicle},legend pos=north west]
+  \addplot[dashed,color=Carbon] {x}; \addlegendentry{ideal}
+  \addplot[color=RosaFuerte] {6*x/(x+5)}; \addlegendentry{memoria}
+\end{axis}
+\end{tikzpicture}
+\end{minipage}\\[2pt]
+{\scriptsize Esquemas ilustrativos del comportamiento descrito, no son mediciones.}
+\end{center}
+
+\begin{Mision}{Lección 02 · Hilos, núcleos y sobresuscripción}{100}
+\textbf{Vocabulario} (nodo \texttt{kura} de Kabré): un nodo con 251~GB de
+RAM, 1 zócalo, 20 núcleos y 40 CPU lógicas (2 hilos de hardware por
+núcleo). Dos hilos de un mismo núcleo \emph{no} son dos núcleos.
+
+\begin{center}
+\begin{tikzpicture}[Cpu/.style={draw=Ciruela,fill=RosaPolvo,minimum width=0.6cm,minimum height=0.55cm,font=\tiny}]
+  \foreach \K in {0,1,2,3}{
+    \draw[RosaProfundo,fill=RosaClaro,rounded corners=3pt,line width=1pt]
+      ({\K*2.1},0) rectangle ({\K*2.1+1.9},1.5);
+    \node[Cpu] at ({\K*2.1+0.5},0.6) {T0};
+    \node[Cpu] at ({\K*2.1+1.4},0.6) {T1};
+    \node[font=\tiny\bfseries,text=Ciruela] at ({\K*2.1+0.95},1.25) {núcleo \K};
+  }
+  \node[anchor=west,font=\scriptsize,text=Ciruela] at (8.6,0.75) {1 núcleo = 2 CPU lógicas};
+  \fill[RosaChicle] (0,-0.9) rectangle (2,-1.3);
+  \node[anchor=west,font=\scriptsize] at (2.15,-1.1) {20 CPU asignadas};
+  \fill[Ciruela] (0,-1.7) rectangle (8,-2.1);
+  \node[anchor=west,font=\scriptsize] at (8.15,-1.9) {80 hilos ocupados: sobresuscripción};
+\end{tikzpicture}
+\end{center}
+
+\begin{itemize}
+  \item \textbf{Asignación}: las CPU lógicas que el planificador te deja usar,
+        impuesta por la \emph{máscara de afinidad}. Verifica con
+        \texttt{os.sched\_getaffinity(0)}, no con \texttt{os.cpu\_count()}.
+  \item Cada biblioteca decide sus hilos al iniciar:
+        \texttt{NUMBA\_NUM\_THREADS}, \texttt{OMP\_NUM\_THREADS},
+        \texttt{OPENBLAS\_NUM\_THREADS}, \texttt{POLARS\_MAX\_THREADS}.
+  \item \textbf{Sobresuscripción}: más hilos ocupados que CPU. El síntoma no es
+        un error, es lentitud. Ejemplo: 4 trabajadores con 20 hilos cada uno
+        en 20 núcleos son 80 hilos ocupados.
+  \item \textbf{GIL}: en CPython solo un hilo ejecuta bytecode a la vez. Los
+        hilos ayudan con E/S o con código compilado con
+        \texttt{nogil=True}; los procesos evitan el GIL a costa de copiar datos.
+  \item En Slurm, \texttt{--cpus-per-task} cuenta CPU lógicas salvo que
+        agregues \texttt{--hint=nomultithread}.
+\end{itemize}
+\begin{lstlisting}
+import os
+
+# Dimensionar el grupo de hilos por trabajador
+def ThreadsPerWorker(TotalCores, WorkerCount):
+    return TotalCores // WorkerCount   # 20 // 4 = 5 hilos cada uno
+
+AllowedCpus = sorted(os.sched_getaffinity(0))
+print(len(AllowedCpus), ThreadsPerWorker(20, 4))
+\end{lstlisting}
+\end{Mision}
+
+\begin{Jefe}{Domador de hilos}{120}
+\begin{enumerate}
+  \item ¿Por qué la primera llamada de una función \texttt{njit} es lenta?
+  \item ¿Qué pasa si un \texttt{prange} escribe en el arreglo que lee?
+  \item ¿Cuántos hilos de Numba debe usar cada uno de 4 trabajadores en 20 núcleos?
+  \item ¿Por qué los hilos de Python puro no aceleran un cálculo, pero los de
+        Numba con \texttt{nogil=True} sí?
+\end{enumerate}
+\end{Jefe}
+\begin{center}\Insignia{Domador de Hilos}\end{center}
+
+% ============================================================
+% PROYECTO DE PORTAFOLIO
+% ============================================================
+\clearpage
+\section{Misión especial · Proyecto de portafolio de 3 horas}
+
+\begin{Mision}{KabreTabular: del Parquet al clúster}{300}
+\textbf{Idea.} Construye hoy un pipeline columnar de observaciones
+sintéticas (estaciones, tiempo y temperatura) que une los tres mundos:
+\textbf{Parquet y Polars lazy} (Luis Carlos), \textbf{Numba} con zero-copy
+(Christian) y \textbf{Dask} para escalar. Lo desarrollas en tu PC y mides
+el escalado en Kabré. El resultado publicable es una \textbf{curva de
+escalado medida} más un repositorio limpio.
+
+\begin{center}
+\begin{tikzpicture}[Etapa/.style={draw=Ciruela,rounded corners=4pt,fill=RosaClaro,minimum width=2.2cm,
+    minimum height=1.1cm,align=center,font=\scriptsize\bfseries,line width=0.8pt},
+  Flecha/.style={-{Stealth},line width=1.2pt,RosaFuerte}]
+  \node[Etapa] (A) {Generador\\{\tiny NumPy}};
+  \node[Etapa,right=0.4cm of A] (B) {Parquet\\{\tiny zstd, particiones}};
+  \node[Etapa,right=0.4cm of B] (C) {Polars\\{\tiny lazy}};
+  \node[Etapa,right=0.4cm of C] (D) {Kernel\\{\tiny Numba, zero-copy}};
+  \node[Etapa,right=0.4cm of D] (E) {Dask\\{\tiny trabajadores}};
+  \node[Etapa,fill=RosaFuerte,text=white,right=0.4cm of E] (F) {Gráficos\\{\tiny JSONL}};
+  \foreach \P/\Q in {A/B,B/C,C/D,D/E,E/F}{\draw[Flecha] (\P)--(\Q);}
+\end{tikzpicture}
+\end{center}
+
+\subsection*{Plan de 3 horas}
+\begin{center}
+\begin{tikzpicture}[x=0.065cm]
+  \foreach \Y/\S/\E/\L/\C in {0/0/20/Entorno y repositorio/RosaChicle,
+      1/20/60/Datos y Parquet/RosaChicle,
+      2/60/100/Polars lazy y Numba/RosaChicle,
+      3/100/150/Dask y Kabré/Ciruela,
+      4/150/180/Gráficos y post/RosaChicle}{
+    \fill[\C,rounded corners=2pt] ({\S},{-\Y*0.8}) rectangle ({\E},{-\Y*0.8-0.55});
+    \node[anchor=east,font=\scriptsize] at (-3,{-\Y*0.8-0.275}) {\L};
+  }
+  \foreach \T/\L in {0/0:00,60/1:00,120/2:00,180/3:00}{
+    \draw[Carbon!40] ({\T},0.3) -- ({\T},-4.0);
+    \node[font=\scriptsize\bfseries,text=Ciruela] at ({\T},0.55) {\L};
+  }
+  \fill[RosaChicle] (0,-4.7) rectangle (4,-5.0); \node[anchor=west,font=\scriptsize] at (6,-4.85) {PC de casa};
+  \fill[Ciruela] (50,-4.7) rectangle (54,-5.0); \node[anchor=west,font=\scriptsize] at (56,-4.85) {Kabré (Slurm)};
+\end{tikzpicture}
+\end{center}
+
+\begin{enumerate}
+  \item \textbf{0:00--0:20 · Entorno.} Repositorio nuevo, \texttt{python -m venv},
+        \texttt{pip install numpy numba polars pyarrow dask}, y estructura de carpetas.
+  \item \textbf{0:20--1:00 · Datos.} Clase \texttt{ObservationGenerator} con
+        \texttt{float32} e \texttt{int32}; escribe Parquet particionado con zstd.
+  \item \textbf{1:00--1:40 · Consultas.} Compara eager frente a lazy en Polars,
+        guarda la salida de \texttt{explain()} y calcula una anomalía (z-score
+        por estación) con un kernel Numba \texttt{prange}.
+  \item \textbf{1:40--2:30 · Dask y Kabré.} Procesa las particiones con Dask,
+        prueba 1, 2, 4 y 8 trabajadores en casa y lanza el barrido en Kabré.
+  \item \textbf{2:30--3:00 · Publicar.} Gráfico de escalado, README y post.
+\end{enumerate}
+\end{Mision}
+
+\begin{Mision}{Estructura y código base}{80}
+\begin{lstlisting}[language={}]
+KabreTabular/
+  src/kabre_tabular/
+    generator.py     # ObservationGenerator
+    kernels.py       # kernels Numba
+    pipeline.py      # consultas Polars y Dask
+    bench.py         # mediciones y registros JSONL
+  jobs/sweep.sbatch  # barrido de escalado en Kabré
+  results/           # JSONL y figuras
+  README.md
+\end{lstlisting}
+\begin{lstlisting}
+import numba
+import numpy as np
+import polars as pl
+
+
+class ObservationGenerator:
+    """Genera observaciones sintéticas reproducibles."""
+
+    def __init__(self, StationCount, Seed):
+        self.StationCount = StationCount
+        self.Rng = np.random.default_rng(Seed)
+
+    def Build(self, RowCount):
+        # Tipos pequeños: menos memoria y menos peso en disco
+        return pl.DataFrame({
+            "Station": self.Rng.integers(0, self.StationCount, RowCount, dtype=np.int32),
+            "Temperature": self.Rng.normal(20, 5, RowCount).astype(np.float32),
+        })
+
+
+@numba.njit(parallel=True, cache=True)
+def AnomalyScore(Values, Means, Stds, Stations, Output):
+    for I in numba.prange(Values.shape[0]):   # iteraciones independientes
+        Output[I] = (Values[I] - Means[Stations[I]]) / Stds[Stations[I]]
+
+
+# Consulta lazy: solo se leen las columnas necesarias
+Stats = (
+    pl.scan_parquet("data/*.parquet")
+    .group_by("Station")
+    .agg(pl.col("Temperature").mean().alias("Mean"),
+         pl.col("Temperature").std().alias("Std"))
+    .sort("Station")
+    .collect()
+)
+# Zero-copy: to_numpy no copia si la columna no tiene nulos
+Means = Stats["Mean"].to_numpy()
+\end{lstlisting}
+\end{Mision}
+
+\begin{Mision}{Barrido de escalado en Kabré}{80}
+Usa el \texttt{setup-ondemand.sh} de la lección 00 para el entorno y pide un
+nodo \textbf{exclusivo}: en un nodo compartido las mediciones no son fiables.
+Un hilo de Numba por trabajador evita la sobresuscripción de la lección 02.
+\begin{lstlisting}[language=bash]
+#!/bin/bash
+#SBATCH --job-name=KabreTabular
+#SBATCH --nodes=1
+#SBATCH --cpus-per-task=16
+#SBATCH --hint=nomultithread
+#SBATCH --exclusive
+#SBATCH --time=00:30:00
+# Revisa la partición correcta con: sinfo
+
+export NUMBA_NUM_THREADS=1   # un hilo por trabajador
+for WorkerCount in 1 2 4 8 16; do
+    python -m kabre_tabular.bench --workers "$WorkerCount" --out results/kabre.jsonl
+done
+\end{lstlisting}
+\textbf{Mide bien} (lo aprendido en Numba): reporta la mediana de varias
+repeticiones, separa la primera llamada (compilación), verifica que el
+resultado sea correcto y confirma la afinidad con
+\texttt{os.sched\_getaffinity(0)}. Compara tu curva con Amdahl y estima la
+fracción serial $s$ a partir del dato medido.
+\end{Mision}
+
+\begin{Mision}{Checklist del portafolio y post de LinkedIn}{60}
+\begin{itemize}
+  \item \textbf{README} con una figura: curva de escalado (PC frente a Kabré) y la
+        salida de \texttt{explain()}.
+  \item Tabla de resultados con \emph{tus} números reales y la configuración
+        (núcleos, tamaño de datos, versiones).
+  \item Sección «Lo que aprendí»: formato columnar, zero-copy, Amdahl y sobresuscripción.
+  \item Código en inglés, comentarios en español y pruebas básicas.
+\end{itemize}
+\begin{tcolorbox}[colback=white,colframe=RosaChicle,arc=4pt,title={Borrador del post},
+  fonttitle=\bfseries\small,coltitle=Ciruela,colbacktitle=RosaPolvo]
+\small
+Hoy construí \textbf{KabreTabular}: un pipeline de datos tabulares con
+Parquet, Polars (lazy), Numba y Dask, y medí su escalado en el clúster
+Kabré del CeNAT.
+
+Lo que aprendí:\\
+$\bullet$ Leer solo las columnas necesarias con Polars lazy redujo el
+tiempo de [X] a [Y] en mis datos.\\
+$\bullet$ Con [N] núcleos obtuve [Z]$\times$; la fracción serial estimada
+es [S], coherente con la ley de Amdahl.\\
+$\bullet$ Un nodo compartido o la sobresuscripción de hilos puede arruinar
+una medición sin dar ningún error.
+
+Gracias a la Costa Rica HPC School y a sus instructores. Código y figuras: [enlace].
+
+\#HPC \#Python \#Polars \#Numba \#Dask \#ApacheArrow \#Kabre
+\end{tcolorbox}
+\begin{Pista}
+Publica solo números que hayas medido. Sustituye los corchetes con tus
+resultados y adjunta la figura de escalado, que es lo que más llama la atención.
+\end{Pista}
+\end{Mision}
+
+% ============================================================
+% JEFE FINAL
+% ============================================================
+\clearpage
+\section{Jefe final · Une los tres mundos}
+
+\begin{Jefe}{El Dragón del Rendimiento}{200}
+Tienes un archivo Parquet con 500 millones de filas y un nodo de 20 núcleos.
+\begin{enumerate}
+  \item ¿Qué formato y qué modo de Polars usas para leer solo lo necesario?
+  \item ¿Cómo pasas una columna a NumPy sin copiar, y qué condición debe cumplir?
+  \item Escribes un kernel de Numba paralelo. ¿Cómo eliges el ciclo interno
+        y por qué verificas la máscara de afinidad antes de medir?
+  \item Si el $5\,\%$ del programa es serial, ¿cuál es el límite de aceleración?
+\end{enumerate}
+\end{Jefe}
+
+\subsection*{Hoja de logros}
+\begin{center}
+\begin{tikzpicture}
+  \node[draw=Ciruela,fill=RosaClaro,rounded corners=8pt,inner sep=10pt,align=center,
+        text width=9cm,line width=1pt] {%
+    {\Large\bfseries\color{Ciruela} Experiencia máxima}\\[4pt]
+    {\fontsize{30}{34}\selectfont\bfseries\color{RosaFuerte}\theXpTotal~XP}\\[4pt]
+    \Insignia{Cartógrafo del Clúster}\;\Insignia{Maestro Columnar}\\[4pt]
+    \Insignia{Domador de Hilos}\;\Insignia{Rompedor de Dragones}};
+\end{tikzpicture}
+\end{center}
+
+% ============================================================
+% SOLUCIONES
+% ============================================================
+\section*{Soluciones secretas}
+\addcontentsline{toc}{section}{Soluciones secretas}
+
+\begin{tcolorbox}[colback=RosaClaro,colframe=RosaProfundo,breakable]
+\textbf{Mundo 1.}
+(1) Modelos matemáticos, software y hardware.
+(2) Clúster, nodo, zócalo, núcleo.
+(3) La brecha de velocidad entre registros y memoria; se mitiga con caché,
+\emph{prefetching} y multihilo.
+(4) $1/0.2=5$.
+
+\medskip\textbf{Mundo 2.}
+(1) Los valores de la columna son contiguos: menos bytes leídos, mejor uso de
+caché y SIMD.
+(2) $\log_2 1024=10$ pasos.
+(3) El bitmap de validez (un bit por valor).
+(4) \texttt{scan\_csv} es lazy y arma un plan optimizable; \texttt{read\_csv}
+es eager y lee todo de inmediato.
+
+\medskip\textbf{Mundo 3.}
+(1) Porque incluye la compilación; las siguientes llamadas usan el código
+máquina ya compilado.
+(2) Hay condición de carrera: el código corre sin error pero da resultados
+incorrectos y no reproducibles.
+(3) $20/4=5$ hilos.
+(4) El GIL impide el paralelismo en bytecode de Python; el código compilado
+con \texttt{nogil=True} lo libera.
+
+\medskip\textbf{Jefe final.}
+(1) Parquet con \texttt{pl.scan\_parquet} (lazy), filtrando y proyectando antes
+de \texttt{collect()}.
+(2) Con \texttt{to\_numpy()} en una columna sin nulos y de un solo chunk; así es
+una vista.
+(3) El ciclo interno recorre la dimensión contigua; la máscara indica los
+núcleos reales y evita medir con sobresuscripción.
+(4) $1/0.05=20$.
+\end{tcolorbox}
+
+\end{document}
