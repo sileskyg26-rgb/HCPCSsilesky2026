@@ -112,6 +112,7 @@
 \setlist[itemize]{label=\textcolor{RosaFuerte}{\ding{117}},leftmargin=1.4em,itemsep=2pt,topsep=3pt}
 \setlist[enumerate]{label=\textcolor{RosaFuerte}{\bfseries\arabic*.},leftmargin=1.6em,itemsep=2pt,topsep=3pt}
 
+\setlength{\headheight}{22pt}
 \pagestyle{fancy}
 \fancyhf{}
 \renewcommand{\headrulewidth}{0.6pt}
@@ -272,8 +273,8 @@ transistores) hoy solo se sostiene con la técnica multinúcleo.
 \begin{center}
 \begin{tikzpicture}[Caja/.style={draw=Ciruela,rounded corners=6pt,line width=1pt},
   Rotulo/.style={anchor=north west,font=\scriptsize\bfseries,text=Ciruela}]
-  \draw[Caja,fill=RosaClaro] (0,0) rectangle (12,4.3);
-  \node[Rotulo] at (0.1,4.25) {Clúster};
+  \draw[Caja,fill=RosaClaro] (0,0) rectangle (12,4.7);
+  \node[Rotulo] at (0.1,4.65) {Clúster};
   \draw[Caja,fill=RosaPolvo!50] (0.3,0.25) rectangle (9.0,3.95);
   \node[Rotulo] at (0.4,3.9) {Rack};
   \draw[Caja,fill=RosaPolvo!25] (9.3,0.25) rectangle (11.7,3.95);
@@ -360,7 +361,7 @@ $s$ & $p=4$ & $p=16$ & $p\to\infty$\\
 \end{Mision}
 
 \begin{Pista}
-Amdahl es la «maldición» del escalado fuerte: con $10\,\%$ de trabajo
+Amdahl es la «maldición» del escalado fuerte: con 10\,\% de trabajo
 serial nunca superarás $10\times$, sin importar cuántos núcleos uses.
 Gustafson es la «bendición» del escalado débil.
 \end{Pista}
@@ -454,16 +455,17 @@ rápido y lo aleatorio es lento.
 \begin{axis}[ybar,ymode=log,ymin=0.5,ymax=400000,width=11cm,height=5.4cm,
   symbolic x coords={L1,L2,L3,RAM,SSD},xtick=data,bar width=18pt,
   ylabel={Latencia (ns, escala log)},enlarge x limits=0.15,
-  nodes near coords,every node near coord/.append style={font=\scriptsize,text=Ciruela},
+  point meta=explicit symbolic,nodes near coords,
+  every node near coord/.append style={font=\scriptsize,text=Ciruela},
   axis lines*=left,ymajorgrids,grid style={RosaPolvo}]
-  \addplot[fill=RosaFuerte,draw=Ciruela] coordinates {(L1,1)(L2,4)(L3,25)(RAM,100)(SSD,50000)};
+  \addplot[fill=RosaFuerte,draw=Ciruela] coordinates {(L1,1) [1] (L2,4) [4] (L3,25) [10--40] (RAM,100) [100] (SSD,50000) [10--100\,$\mu$s]};
 \end{axis}
 \end{tikzpicture}\\[2pt]
 {\scriptsize Valores representativos de la presentación (L3: 10--40~ns; SSD: 10--100~$\mu$s).}
 \end{center}
 
 \textbf{Ventajas del formato columnar:} leer solo lo necesario (3 de 100
-columnas $\approx 3\,\%$ de los datos), mejor uso de caché, instrucciones
+columnas $\approx 3$\,\% de los datos), mejor uso de caché, instrucciones
 SIMD (4--16 valores por instrucción), mejor compresión y paralelismo por
 trozos de columna.
 
@@ -584,7 +586,7 @@ ResultTable = LazyQuery.collect()   # ejecución real
 \textbf{Hallazgos del EDA} (1000 estudiantes, \emph{Students Performance}):
 lectura y escritura se correlacionan cerca de 0.95 y matemática cerca de
 0.8; el almuerzo marca la mayor brecha en matemática ($\sim$11 puntos) y en
-aprobación ($44\,\%$ frente a $70\,\%$); el curso de preparación se asocia
+aprobación (44\,\% frente a 70\,\%); el curso de preparación se asocia
 con mejores puntajes, sobre todo en escritura ($\sim$10 puntos).
 \end{Mision}
 
@@ -931,7 +933,7 @@ Tienes un archivo Parquet con 500 millones de filas y un nodo de 20 núcleos.
   \item ¿Cómo pasas una columna a NumPy sin copiar, y qué condición debe cumplir?
   \item Escribes un kernel de Numba paralelo. ¿Cómo eliges el ciclo interno
         y por qué verificas la máscara de afinidad antes de medir?
-  \item Si el $5\,\%$ del programa es serial, ¿cuál es el límite de aceleración?
+  \item Si el 5\,\% del programa es serial, ¿cuál es el límite de aceleración?
 \end{enumerate}
 \end{Jefe}
 
