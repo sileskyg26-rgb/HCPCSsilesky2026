@@ -6,7 +6,7 @@
 
 \usepackage{../../Comun/HpcEstilo}
 
-\renewcommand{\HpcEncabezado}{Día 2 · GPU, JAX y PyTorch/Flax}
+\renewcommand{\HpcEncabezado}{Día 2 · GPU, JAX, DL y Rapids}
 
 \begin{document}
 
@@ -36,6 +36,7 @@
   \item Lección 04: JAX con arreglos, \texttt{jit} y \texttt{vmap}.
   \item La presentación \emph{PyTorch y Flax} de Josef Ruzicka (17 diapositivas).
   \item Lecciones 01 (PyTorch), 02 (Flax) y 03 (extra, red convolucional) de Josef Ruzicka.
+  \item La presentación de Luis Carlos N. Todd y sus lecciones Rapids 01 (cuDF, cuML y CRISP-DM) y 02 (riesgo de depresión).
 \end{itemize}
 \end{tcolorbox}
 \vfill
@@ -1087,6 +1088,489 @@ el modelo. Para explorar: un tercer bloque convolucional, o 32 y 64 filtros en l
 \end{Jefe}
 
 % ============================================================
+% PARTE 8: PRESENTACION DE TODD
+% ============================================================
+\clearpage
+\section{La presentación de Todd: datos tabulares de alto rendimiento}
+
+\emph{Fuente: «Datos Tabulares de Alto Rendimiento: disposición en memoria,
+paralelismo, Apache Arrow y Polars», Luis Carlos N. Todd, CeNAT (39 diapositivas).}
+
+\begin{Mision}{Todo termina como una tabla}{50}
+Los logs, los sensores, los datos de IoT, las transacciones, las simulaciones y las redes
+sociales terminan como una tabla, y hoy millones de filas ya son lo normal.
+\begin{itemize}
+  \item \textbf{CPU} (Intel/AMD): 8 a 24 o más núcleos; el \emph{Hyper-Threading} da 2 hilos por
+        núcleo, pero rinde mucho menos que $2\times$.
+  \item \textbf{Apple serie M}: CPU y GPU en un chip, con memoria unificada.
+  \item \textbf{GPU}: miles de núcleos simples y un ancho de banda de TB/s.
+\end{itemize}
+\textbf{Consecuencia}: mover menos bytes y usar todos los núcleos. Una tabla tiene filas
+(observaciones), columnas (variables de un solo tipo) y un esquema (nombres y tipos).
+El \textbf{EDA} (Tukey, 1977) explora antes de modelar: descubrir estructura, encontrar
+variables importantes, detectar atípicos y verificar supuestos, en un ciclo
+pregunta $\to$ consulta $\to$ nueva pregunta. El patrón es siempre el mismo: pocas
+columnas, todas las filas, reducidas a pocos números.
+\end{Mision}
+
+\begin{Mision}{Disposición en memoria}{70}
+\textbf{Por filas} (CSV, PostgreSQL) o \textbf{por columnas} (Arrow, Polars, Parquet). Para
+promediar una columna, por columnas basta un bloque contiguo; por filas hay saltos.
+La \textbf{jerarquía} explica por qué importa (L1 $\sim$1~ns, L2 $\sim$4~ns, L3 $\sim$10--40~ns,
+RAM $\sim$100~ns, SSD $\sim$10--100~$\mu$s) y se lee en líneas de 64~B.
+\textbf{Ventajas del formato columnar}: leer solo lo necesario (3 de 100 columnas son
+$\sim$3\,\% de los datos), 8 \texttt{int64} útiles por línea de caché, SIMD de 4 a 16 valores
+por instrucción, mejor compresión y paralelismo por trozos de columna. El costo es
+actualizar una fila.
+
+\textbf{Una lista de Python no es un arreglo.} Cada entero es un objeto
+(\texttt{refcnt}, tipo, valor) de unos 36~B dispersos, y la lista guarda punteros; un
+arreglo de Arrow o NumPy guarda 8~B por entero, contiguos.
+
+\textbf{Nulos y strings en Arrow}: los nulos son un \emph{bitmap de validez} (1 bit por
+valor, para cualquier tipo); un string es un buffer de \emph{offsets} y uno de bytes:
+\[
+  \text{string}_i=\text{datos}[\text{offsets}[i]:\text{offsets}[i+1]]
+\]
+\begin{center}
+\begin{tikzpicture}[Cel/.style={draw=Ciruela,minimum height=0.55cm,font=\scriptsize,inner sep=2pt}]
+  \node[anchor=east,font=\scriptsize\bfseries,text=Ciruela] at (-0.2,0.8) {offsets};
+  \foreach \I/\V in {0/0,1/6,2/12,3/16}{\node[Cel,minimum width=0.9cm,fill=RosaPolvo] at ({\I*1.0},0.8) {\V};}
+  \node[anchor=east,font=\scriptsize\bfseries,text=Ciruela] at (-0.2,0) {datos};
+  \node[Cel,minimum width=2.7cm,fill=RosaClaro,anchor=west] at (-0.45,0) {female};
+  \node[Cel,minimum width=2.7cm,fill=RosaClaro,anchor=west] at (2.25,0) {female};
+  \node[Cel,minimum width=2.1cm,fill=RosaClaro,anchor=west] at (4.95,0) {male};
+\end{tikzpicture}
+\end{center}
+\end{Mision}
+
+\begin{Mision}{Paralelización: de Python a kernels compilados}{70}
+Un bucle interpretado revisa tipos por elemento y usa un hilo (GIL). Un
+\textbf{kernel compilado} (\texttt{pc.sum(arr)} en PyArrow, \texttt{df["x"].sum()} en
+Polars) es un bucle en C++ o Rust con SIMD y varios hilos. \textbf{Regla de oro}: evita los
+bucles de Python sobre datos.
+
+\textbf{Tres niveles de paralelismo} (Polars usa los tres):
+\begin{enumerate}
+  \item \textbf{SIMD}: 4 a 8 valores por instrucción.
+  \item \textbf{Hilos}: un trozo de columna por núcleo, y luego se combina.
+  \item \textbf{Consulta}: operaciones independientes a la vez; \texttt{.agg(mean(a), max(b),
+        std(c))} son 3 tareas.
+\end{enumerate}
+\textbf{\texttt{group\_by} paralelo} funciona como la suma en árbol: dividir, mapear y reducir.
+\begin{center}
+\begin{tikzpicture}[Etapa/.style={draw=Ciruela,rounded corners=3pt,minimum height=0.7cm,font=\scriptsize,
+    inner sep=3pt,fill=RosaClaro},Flecha/.style={-{Stealth},RosaFuerte,thick}]
+  \foreach \I in {0,1,2,3}{
+    \node[Etapa] (T\I) at ({\I*2.6},1.6) {trozo \I};
+    \node[Etapa,fill=RosaPolvo] (L\I) at ({\I*2.6},0.4) {hash local T\I};
+    \draw[Flecha] (T\I)--(L\I);
+  }
+  \node[Etapa,fill=RosaFuerte,text=white,minimum width=3.6cm] (R) at (3.9,-1.0) {reducir: unir tablas por grupo};
+  \foreach \I in {0,1,2,3}{\draw[Flecha] (L\I)--(R);}
+  \node[anchor=west,font=\scriptsize,text=Ciruela] at (9.2,1.6) {1. dividir};
+  \node[anchor=west,font=\scriptsize,text=Ciruela] at (9.2,0.4) {2. mapear};
+  \node[anchor=west,font=\scriptsize,text=Ciruela] at (9.2,-1.0) {3. reducir};
+\end{tikzpicture}
+\end{center}
+Sirve con \texttt{sum}, \texttt{count}, \texttt{min}, \texttt{max} y \texttt{mean}.
+
+\textbf{Eager frente a lazy}: eager ejecuta cada línea al instante; lazy arma un plan y
+ejecuta en \texttt{.collect()}. El optimizador filtra mientras lee, lee solo las columnas
+usadas y permite \emph{streaming} para datos mayores que la RAM.
+\end{Mision}
+
+\begin{Mision}{Apache Arrow y PyArrow}{70}
+Arrow es un \textbf{estándar}, no solo una librería: un formato columnar en memoria,
+multilenguaje (C++, Rust, Python, R\ldots) y con \textbf{zero-copy} entre bibliotecas.
+\begin{center}
+\begin{tikzpicture}[Sat/.style={draw=Ciruela,rounded corners=4pt,fill=RosaClaro,minimum width=2.0cm,
+    minimum height=0.7cm,font=\scriptsize\bfseries},Hub/.style={circle,draw=Ciruela,fill=RosaFuerte,text=white,
+    minimum size=1.8cm,font=\bfseries,line width=1pt}]
+  \node[Hub] (A) at (0,0) {Arrow};
+  \foreach \Ang/\Nombre in {90/Polars,30/DuckDB,-30/Spark,-90/pandas,-150/{R},150/{GPU (cuDF)}}{
+    \node[Sat] (S\Ang) at (\Ang:2.7) {\Nombre};
+    \draw[{Stealth}-{Stealth},thick,RosaChicle] (A)--(S\Ang);
+  }
+\end{tikzpicture}
+\end{center}
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & \textbf{Arrow} & \textbf{Parquet}\\
+\midrule
+Dónde vive & RAM & disco\\
+Objetivo & cómputo rápido & almacenamiento compacto\\
+Compresión & opcional & siempre\\
+Acceso aleatorio & $O(1)$ & por bloques\\
+\bottomrule
+\end{tabular}
+\end{center}
+Flujo típico: Parquet/CSV $\to$ Arrow $\to$ Polars/DuckDB $\to$ Parquet. Las
+estructuras de Arrow, de mayor a menor: \textbf{Table} (esquema y columnas),
+\textbf{Schema} (nombres y tipos), \textbf{ChunkedArray} (columna en trozos),
+\textbf{RecordBatch} (lote de filas) y \textbf{Array} (tipo, longitud y buffers de
+validez, offsets y datos).
+\begin{lstlisting}
+import polars as pl
+import pyarrow.csv as pv
+
+ArrowTable = pv.read_csv("data/StudentsPerformance.csv")
+FramePolars = pl.from_arrow(ArrowTable)   # Arrow a Polars sin copiar
+BackToArrow = FramePolars.to_arrow()      # y de vuelta
+\end{lstlisting}
+\end{Mision}
+
+\begin{Mision}{Polars: expresiones y lazy}{70}
+\textbf{¿Por qué no basta con pandas?} Mayormente un solo hilo; eager, sin optimizar la
+consulta; nulos inconsistentes (\texttt{NaN}, \texttt{None}, \texttt{NaT}); y necesita de 5 a 10
+veces la RAM del dataset. La alternativa es Arrow más un motor paralelo compilado
+(Polars, DuckDB). \textbf{Polars en una diapositiva}: Rust y memoria Arrow, multihilo y
+SIMD por defecto, API de expresiones, eager y lazy, y motores streaming y GPU. La idea
+central: \emph{describe qué quieres, no cómo iterar}.
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{pandas} & \textbf{Polars}\\
+\midrule
+\texttt{df[df.x > 5]} & \texttt{df.filter(pl.col("x") > 5)}\\
+\texttt{df["z"] = df.x * 2} & \texttt{df.with\_columns(z=pl.col("x") * 2)}\\
+\texttt{df.groupby("g").x.mean()} & \texttt{df.group\_by("g").agg(pl.col("x").mean())}\\
+\texttt{df.groupby("g").x.transform("mean")} & \texttt{pl.col("x").mean().over("g")}\\
+\bottomrule
+\end{tabular}
+\end{center}
+Con \texttt{scan\_csv} el mismo código se optimiza: \texttt{q.explain()} muestra el plan y
+\texttt{q.collect()} lo ejecuta (también con \texttt{engine} de GPU).
+\par\medskip\textbf{Resumen de la presentación}: (1) EDA es pocas columnas y muchas filas, lo
+que pide formato columnar; (2) datos contiguos dan caché, SIMD y paralelismo;
+(3) evita los bucles de Python; (4) Arrow es la memoria columnar estándar;
+(5) Polars suma expresiones, lazy y multihilo.
+\end{Mision}
+
+\begin{Jefe}{Alquimista de Arrow}{100}
+\begin{enumerate}
+  \item ¿Cómo guarda Arrow los nulos y cómo los strings?
+  \item Nombra los tres niveles de paralelismo que usa Polars.
+  \item ¿En qué se parece \texttt{group\_by} paralelo a la suma en árbol?
+  \item ¿Qué significa zero-copy entre Arrow y Polars?
+  \item Dos razones por las que pandas no basta para datos grandes.
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Alquimista de Arrow}
+\end{Jefe}
+
+% ============================================================
+% PARTE 9: RAPIDS 01
+% ============================================================
+\clearpage
+\section{Rapids 01: ¿cuándo vale la pena la GPU? y CRISP-DM}
+
+\emph{Fuente: \texttt{luis-carlos-n-todd/rapids/01-rapids-crisp-dm.ipynb} (60 min, parte 1
+de 2). Ciencia de datos en la GPU con \textbf{cuDF} (DataFrames al estilo pandas),
+\textbf{cuML} (aprendizaje automático al estilo scikit-learn) y el motor GPU de Polars.
+Idea central: \emph{acelerar no siempre vale la pena}.}
+
+\begin{Mision}{¿Cuándo vale la pena la GPU?}{80}
+Polars ejecuta una consulta \emph{lazy} en una GPU NVIDIA con \texttt{collect(engine=...)};
+por debajo usa cuDF (paquete \texttt{cudf-polars}, de \texttt{pip install polars[gpu]}) y
+devuelve un DataFrame normal en la memoria de la CPU. Es \emph{beta}:
+\begin{center}
+\begin{tabular}{@{}p{6.3cm}p{6.3cm}@{}}
+\toprule
+\textbf{Funciona en la GPU} & \textbf{No funciona en la GPU}\\
+\midrule
+API lazy (\texttt{scan\_*}, \texttt{.lazy()}, \texttt{collect}) y SQL & API eager (\texttt{df.group\_by} sobre un \texttt{DataFrame})\\
+CSV, Parquet, ndjson y DataFrames en memoria & Tipos \texttt{Date}, \texttt{Categorical}, \texttt{Enum}, \texttt{Time}, \texttt{Array}, \texttt{Binary}, \texttt{Object}\\
+Numéricos, booleanos, texto, fechas con hora & Remuestreo de series de tiempo, \emph{folds}, \texttt{map\_elements}\\
+Agregaciones, joins, filtros, nulos, concatenación & Excel y bases de datos\\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{center}
+\begin{tikzpicture}[Paso/.style={diamond,aspect=2.2,draw=Ciruela,fill=RosaClaro,font=\scriptsize,align=center,inner sep=1pt},
+  Fin/.style={draw=Ciruela,rounded corners=4pt,minimum width=2.2cm,minimum height=0.8cm,font=\scriptsize\bfseries,align=center},
+  Flecha/.style={-{Stealth},thick,RosaFuerte}]
+  \node[Paso] (A) {¿Consulta\\lazy?};
+  \node[Paso,right=1.2cm of A] (B) {¿Operaciones y\\tipos soportados?};
+  \node[Paso,right=1.2cm of B] (C) {¿Muchos datos y\\operación pesada?};
+  \node[Fin,fill=RosaFuerte,text=white,right=1.0cm of C] (G) {GPU};
+  \node[Fin,fill=RosaPolvo,below=1.1cm of B] (P) {CPU};
+  \draw[Flecha] (A)--(B) node[midway,above,font=\tiny] {sí};
+  \draw[Flecha] (B)--(C) node[midway,above,font=\tiny] {sí};
+  \draw[Flecha] (C)--(G) node[midway,above,font=\tiny] {sí};
+  \draw[Flecha] (A.south) |- (P.west) node[pos=0.25,left,font=\tiny] {no};
+  \draw[Flecha] (B.south) -- (P.north) node[midway,right,font=\tiny] {no};
+  \draw[Flecha] (C.south) |- (P.east) node[pos=0.25,right,font=\tiny] {no};
+\end{tikzpicture}
+\end{center}
+\textbf{Para recordar}:
+\begin{itemize}
+  \item \textbf{Retorno silencioso a la CPU}: una sola operación no soportada manda
+        \emph{toda} la consulta a la CPU; usa \texttt{raise\_on\_fail=True} o el modo
+        \emph{verbose} para saberlo.
+  \item \textbf{Datos pequeños}: con 1000 filas la GPU no ayuda; el costo fijo es mayor que
+        el trabajo.
+  \item \textbf{Tipo no soportado}: \texttt{pl.Enum} (el orden de la educación de los padres)
+        no corre en la GPU; se deja la columna como texto y se ordena al final, o se
+        reemplaza cada categoría por su posición entera antes de la consulta.
+  \item \textbf{Datos grandes}: con 10 millones de filas y una agregación por dos llaves
+        (1000 escuelas) la GPU es el caso favorable, y más si los datos se quedan en la GPU.
+  \item \textbf{Línea base}: la CPU usa todos los hilos que ve Polars; di siempre contra qué
+        comparas.
+\end{itemize}
+RAPIDS también ofrece modos sin cambiar código: \texttt{cudf.pandas} y
+\texttt{cuml.accel} aceleran código existente de pandas y scikit-learn, con las mismas
+salvedades.
+\end{Mision}
+
+\begin{Mision}{Metodología CRISP-DM}{50}
+\textbf{CRISP-DM} (\emph{Cross-Industry Standard Process for Data Mining}) es el proceso
+más usado en ciencia de datos. Lo desarrolló en 1996 un consorcio europeo (SPSS, NCR,
+DaimlerChrysler) y se publicó en 2000. La sección está adaptada del material de
+\emph{MC-8851 / Optimización y Programación Numérica} (Efren Jimenez Delgado).
+\begin{center}
+\begin{tikzpicture}[Fase/.style={draw=Ciruela,rounded corners=4pt,fill=RosaClaro,minimum width=3.2cm,
+    minimum height=0.9cm,font=\scriptsize\bfseries,align=center},Flecha/.style={-{Stealth},line width=1.1pt,RosaFuerte}]
+  \node[Fase] (A) at (0,0) {1. Business\\Understanding};
+  \node[Fase] (B) at (4.0,0) {2. Data\\Understanding};
+  \node[Fase] (C) at (8.0,0) {3. Data\\Preparation};
+  \node[Fase,fill=RosaPolvo] (D) at (8.0,-2.0) {4. Modeling};
+  \node[Fase,fill=RosaPolvo] (E) at (4.0,-2.0) {5. Evaluation};
+  \node[Fase,fill=RosaFuerte,text=white] (F) at (0,-2.0) {6. Deployment};
+  \draw[Flecha] (A)--(B); \draw[Flecha] (B)--(C); \draw[Flecha] (C)--(D);
+  \draw[Flecha] (D)--(E); \draw[Flecha] (E)--(F);
+  \draw[Flecha,dashed] (E.north) -- ++(0,0.55) -| node[pos=0.2,above,font=\tiny,text=Ciruela] {iterativo: volver atrás} (A.south);
+\end{tikzpicture}
+\end{center}
+Seis fases: entender el problema, entender los datos, prepararlos, modelar, evaluar y
+desplegar, volviendo atrás cuando haga falta.
+\end{Mision}
+
+\begin{Mision}{Ejemplo de referencia: ¿quién necesita apoyo antes del examen?}{100}
+Dataset \emph{Students Performance in Exams}: 1000 estudiantes, 5 atributos categóricos y 3
+puntajes. Cada paso de cuDF (estilo pandas) se muestra junto al de Polars (expresiones).
+\begin{enumerate}
+  \item \textbf{Business}: un colegio quiere tutorías \emph{antes} del examen para quien
+        probablemente no apruebe (\texttt{aprobado}: los tres puntajes $\ge60$; cerca de
+        60\,\% aprueba). El criterio es superar la \textbf{línea base} (predecir siempre la
+        clase más frecuente) y, para dar apoyo, encontrar a quienes \emph{no} aprueban.
+        \textbf{Fuga de información}: los puntajes definen la etiqueta y no se conocen antes
+        del examen; no entran como características.
+  \item \textbf{Data Understanding}: cuDF leyó los puntajes como texto y Polars como enteros
+        (el archivo los escribe entre comillas); con texto no se calcula un promedio, así
+        que se indica el tipo al leer.
+  \item \textbf{Data Preparation}: \emph{one-hot} (una columna 0/1 por categoría, sin inventar
+        orden; 4 atributos pasan a 11 columnas) y \emph{codificación ordinal} para la
+        educación de los padres (1 a 6), después normalizada:
+        \[
+          x'=\frac{x-x_{\min}}{x_{\max}-x_{\min}}\in[0,1]\qquad\text{o}\qquad x''=2x'-1\in[-1,1]
+        \]
+        Cada estudiante es un vector $\mathbf{x}_i\in\mathbb{R}^{12}$; la matriz $X$ es
+        $1000\times12$ y $y$ son las etiquetas. Partición \textbf{80/20 estratificada}
+        (\texttt{stratify=y}) con \texttt{random\_state} fijo.
+  \item \textbf{Modeling}: la línea base no mira $\mathbf{x}$. \textbf{kNN} vota entre los $k$
+        vecinos más cercanos (distancia euclidiana); \texttt{fit} solo guarda los datos y
+        por eso escala bien en GPU. Con vectores one-hot hay muchos empates de
+        distancia. Elegir $k$ mirando la exactitud de \emph{prueba} es optimista: lo
+        correcto es una tercera partición (validación) o validación cruzada.
+        \textbf{Regresión logística}:
+        \[
+          P(y_i=1\mid\mathbf{x}_i)=\sigma(\mathbf{w}\cdot\mathbf{x}_i+b),\qquad
+          \sigma(z)=\frac{1}{1+e^{-z}}
+        \]
+        y predice «aprueba» si la probabilidad es $\ge0.5$ (frontera: un hiperplano).
+\end{enumerate}
+\begin{center}
+\begin{minipage}{0.48\linewidth}\centering
+\begin{tikzpicture}
+\begin{axis}[width=\linewidth,height=4.4cm,xmin=-6,xmax=6,ymin=0,ymax=1,domain=-6:6,samples=50,
+  xlabel={$z$},ylabel={$\sigma(z)$},grid=both,grid style={RosaPolvo!60},thick,
+  title={\scriptsize Sigmoide}]
+  \addplot[color=RosaFuerte] {1/(1+exp(-x))};
+  \addplot[dashed,color=Ciruela] {0.5};
+\end{axis}
+\end{tikzpicture}
+\end{minipage}\hfill
+\begin{minipage}{0.48\linewidth}\centering
+\begin{tikzpicture}[Cel/.style={draw=Ciruela,minimum width=2.2cm,minimum height=0.9cm,font=\scriptsize,align=center}]
+  \node[Cel,fill=RosaPolvo] at (0,0) {VN};
+  \node[Cel,fill=RosaClaro] at (2.2,0) {FP};
+  \node[Cel,fill=RosaClaro] at (0,-0.9) {FN};
+  \node[Cel,fill=RosaPolvo] at (2.2,-0.9) {VP};
+  \node[font=\tiny\bfseries,text=Ciruela] at (0,0.65) {predice 0};
+  \node[font=\tiny\bfseries,text=Ciruela] at (2.2,0.65) {predice 1};
+  \node[font=\tiny\bfseries,text=Ciruela,rotate=90] at (-1.45,0) {real 0};
+  \node[font=\tiny\bfseries,text=Ciruela,rotate=90] at (-1.45,-0.9) {real 1};
+\end{tikzpicture}\\[2pt]
+{\scriptsize Matriz de confusión.}
+\end{minipage}
+\end{center}
+\begin{enumerate}\setcounter{enumi}{4}
+  \item \textbf{Evaluation}: la exactitud esconde \emph{qué} errores se cometen. La
+        \textbf{sensibilidad} (\emph{recall}) de la clase 0, de quienes no aprueban,
+        ¿qué fracción encuentra el modelo?, es \texttt{matriz[0, 0] / matriz[0].sum()}. La
+        exactitud de kNN en GPU puede cambiar entre ejecuciones, aun con el mismo $k$, porque con
+        tantos empates el orden en que la GPU procesa los vecinos decide cuál entra. Mover el
+        umbral (0.6 o 0.7 en vez de 0.5) encuentra a más personas a cambio de más falsas
+        alarmas.
+  \item \textbf{Deployment}: son \emph{asociaciones}, no causas (el almuerzo reducido señala
+        una situación socioeconómica, no causa reprobar), y usar género o grupo étnico para
+        decidir a quién se apoya tiene implicaciones de \textbf{equidad}: hay que medir la
+        sensibilidad por grupo.
+\end{enumerate}
+\textbf{Los nueve TODO} de la parte 1 piden: tipos al leer, variable objetivo, one-hot,
+normalizar la educación, la matriz $X$ y $y$, la partición, kNN, regresión logística y la
+matriz de confusión con la sensibilidad. Una celda \texttt{assert} verifica cada uno.
+\end{Mision}
+
+\begin{Jefe}{Piloto de la GPU tabular}{100}
+\begin{enumerate}
+  \item ¿Qué pasa si una consulta de Polars en GPU usa un tipo no soportado como \texttt{Enum}?
+  \item ¿Con cuántas filas gana la GPU y con cuántas no, según las demostraciones?
+  \item ¿Por qué se usa one-hot y no asignar 0, 1, 2\ldots a cada grupo étnico?
+  \item ¿Por qué elegir $k$ con la exactitud de prueba es optimista?
+  \item ¿Qué mide la sensibilidad de la clase 0 y por qué importa para dar tutorías?
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Piloto de la GPU Tabular}
+\end{Jefe}
+
+% ============================================================
+% PARTE 10: RAPIDS 02
+% ============================================================
+\clearpage
+\section{Rapids 02: riesgo de depresión y una fuga de información}
+
+\emph{Fuente: \texttt{luis-carlos-n-todd/rapids/02-rapids-depresion.ipynb} (50 min, parte 2
+de 2, ejercicio principal). Se repite CRISP-DM con otro dataset y menos guía, con tres
+novedades: columnas numéricas con \textbf{estandarización}, \textbf{Random Forest} y una
+\textbf{fuga de información escondida}.}
+
+\begin{Mision}{Problema, datos y preparación}{70}
+El \emph{Student Depression Detection Dataset} (Kaggle) es una encuesta a
+\textbf{4\,464 estudiantes universitarios de Bangladesh}: 12 atributos y la variable
+\texttt{Depression} (\texttt{Yes}/\texttt{No}); es el mismo del challenge de
+\texttt{polars-pyarrow/03-challenge}. La pregunta: con los datos de una encuesta de
+ingreso, ¿podemos identificar a quienes tienen más probabilidad de presentar depresión
+para ofrecerles apoyo de forma proactiva?
+\begin{itemize}
+  \item \textbf{Numéricas} (\texttt{Age}, \texttt{Current\_semester}, \texttt{CGPA},
+        \texttt{Cost\_without\_study}): entran tal cual al vector.
+  \item \textbf{Categóricas} (las 8 restantes): one-hot, como en la parte 1.
+  \item En Polars, cada tasa por grupo va \textbf{con su tamaño} (\texttt{pl.len()}): un 50\,\%
+        sobre 14 personas no vale lo mismo que sobre 1\,500.
+\end{itemize}
+\textbf{Estandarización}: kNN mide distancias y \texttt{Cost\_without\_study} va de 0 a 32\,000
+mientras \texttt{CGPA} va de 2.25 a 4: sin estandarizar, la distancia es casi solo el gasto.
+\[
+  z=\frac{x-\mu}{\sigma}\qquad(\text{media }0,\ \text{desviación }1)
+\]
+Es pariente de la normalización min-max, pero no acota a un rango y resiste mejor los
+valores extremos. $\mu$ y $\sigma$ se calculan \textbf{solo con el entrenamiento} y se
+aplican igual a la prueba; usar todo $X$ sería una \emph{fuga pequeña}.
+\end{Mision}
+
+\begin{Mision}{Random Forest}{60}
+\begin{itemize}
+  \item Un \textbf{árbol de decisión} clasifica con una cadena de preguntas sí/no sobre una
+        columna a la vez (\guillemotleft{}¿\texttt{CGPA} $<3.1$?\guillemotright) hasta una hoja
+        con la clase.
+  \item Un árbol solo se ajusta demasiado a sus datos. Un \textbf{bosque aleatorio} entrena
+        muchos árboles (\texttt{n\_estimators}), cada uno con una muestra al azar de filas y
+        de columnas, y los pone a \textbf{votar}.
+  \item Como cada pregunta compara una columna con un umbral, \textbf{no necesita
+        estandarizar}. \texttt{max\_depth} limita las preguntas seguidas de cada árbol.
+  \item Cada árbol se construye en paralelo en la GPU.
+\end{itemize}
+\begin{center}
+\begin{tikzpicture}[Arbol/.style={draw=Ciruela,rounded corners=4pt,fill=RosaClaro,minimum width=2.1cm,
+    minimum height=0.8cm,font=\scriptsize\bfseries},Voto/.style={draw=Ciruela,circle,fill=RosaFuerte,text=white,
+    font=\scriptsize\bfseries,minimum size=0.9cm},Flecha/.style={-{Stealth},thick,RosaChicle}]
+  \node[Arbol] (A) at (0,1.2) {árbol 1: sí};
+  \node[Arbol] (B) at (0,0) {árbol 2: no};
+  \node[Arbol] (C) at (0,-1.2) {árbol 3: sí};
+  \node[Voto] (V) at (3.6,0) {sí};
+  \foreach \N in {A,B,C}{\draw[Flecha] (\N)--(V);}
+  \node[font=\scriptsize,text=Ciruela,anchor=west] at (4.3,0) {voto de la mayoría};
+\end{tikzpicture}
+\end{center}
+\end{Mision}
+
+\begin{Mision}{La fuga de información en \texttt{Health\_condition}}{100}
+Una exactitud cercana al 100\,\% para predecir depresión con una encuesta de ingreso es
+\emph{demasiado buena para ser verdad}. Con los modelos de arriba se llega a 97--99\,\% de
+exactitud; sin la fuga apenas superan la línea base de 73\,\%.
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[ybar,width=11cm,height=5.2cm,ymin=0,ymax=105,symbolic x coords={base,con,sin},xtick=data,
+  xticklabels={Línea base,Con la fuga,Sin la fuga},bar width=26pt,enlarge x limits=0.3,
+  ylabel={Exactitud (\%)},point meta=explicit symbolic,nodes near coords,
+  every node near coord/.append style={font=\scriptsize,text=Ciruela},axis lines*=left,ymajorgrids,
+  grid style={RosaPolvo}]
+  \addplot[fill=RosaChicle,draw=Ciruela] coordinates {(base,73) [73] (con,98) [97--99] (sin,75) [apenas sobre 73]};
+\end{axis}
+\end{tikzpicture}\\[2pt]
+{\scriptsize Esquema con los rangos de la lección: la barra «sin la fuga» solo indica que queda cerca de la base.}
+\end{center}
+\textbf{La fuga}: todo estudiante con \texttt{Health\_condition} \emph{Critical} tiene depresión
+(100\,\%) y ninguno con \emph{Good} la tiene (0\,\%). Ningún atributo real separa así una
+condición como la depresión; lo probable es que el «estado de salud» autodeclarado incluya
+la salud mental, o que se registrara junto con el diagnóstico. Es una \emph{consecuencia}
+de la depresión, no un dato previo: el modelo aprende a leer la respuesta, no a
+anticiparla. \textbf{Hay que quitarla y reentrenar}.
+
+\textbf{Métricas} para comparar los modelos sin la fuga:
+\begin{itemize}
+  \item \textbf{Exactitud}: fracción de aciertos.
+  \item \textbf{Sensibilidad} (\emph{recall}) de la clase «depresión»: de quienes la presentan,
+        ¿qué fracción encuentra el modelo?
+  \item \textbf{Precisión}: de quienes el modelo marca, ¿qué fracción la presenta de verdad?
+  \item \textbf{AUC}: probabilidad de que el modelo dé más puntaje a una persona con
+        depresión que a una sin ella, ambas al azar. 0.5 es adivinar y 1 es perfecto; no
+        depende del umbral.
+\end{itemize}
+Bajar el umbral a 0.4 o 0.3 encuentra a más personas, con más falsas alarmas. \textbf{¿Y la
+GPU?} El mismo Random Forest con scikit-learn en los 4 núcleos de la sesión, con 3\,500
+filas de entrenamiento: recuerda la sección 1 de la parte 1.
+\begin{Pista}
+\texttt{03-challenge} de \texttt{polars-pyarrow} pide descubrir justamente la variable que
+separa la depresión «casi perfecto». Si el challenge se hace después de esta lección, la
+parte 2 le revela la respuesta.
+\end{Pista}
+\end{Mision}
+
+\begin{Mision}{Cuidados y cierre de la sesión}{50}
+\begin{itemize}
+  \item \textbf{No es un diagnóstico}: a lo sumo invita a un tamizaje; un falso negativo deja
+        sin apoyo a alguien que lo necesita y un falso positivo puede estigmatizar.
+  \item \textbf{Equidad y privacidad}: usa género, región y nivel socioeconómico; hay que
+        medir la sensibilidad por grupo, y los datos de salud mental exigen consentimiento
+        y confidencialidad.
+  \item \textbf{Calidad de datos}: una columna que separa perfecto la etiqueta pone en duda
+        cómo se construyó todo el dataset. CRISP-DM es iterativo: a veces la fase 5 manda
+        volver a la fase 2, o conseguir mejores datos.
+\end{itemize}
+\textbf{Tres ideas de cierre}: (1) la GPU paga con datos grandes y operaciones paralelas, no
+con miles de filas; (2) cuDF y cuML usan la misma API que pandas y scikit-learn, así que el
+método es el mismo en CPU y GPU; (3) lo que más cambia el resultado no es el hardware sino
+las decisiones de las fases 1 a 3: qué se pregunta, con qué columnas y cómo se evalúa.
+
+\textbf{Los siete TODO} de la parte 2: columnas numéricas y categóricas, la estandarización
+sin fuga, Random Forest, quitar la fuga de información y reentrenar, y las métricas.
+\end{Mision}
+
+\begin{Jefe}{Detective de fugas}{100}
+\begin{enumerate}
+  \item ¿Por qué un 98\,\% de exactitud en esta encuesta debe hacerte desconfiar?
+  \item ¿Con qué datos se calculan $\mu$ y $\sigma$ al estandarizar y por qué?
+  \item ¿Por qué un Random Forest no necesita estandarizar?
+  \item ¿Qué mide el AUC y por qué no depende del umbral?
+  \item Nombra dos cuidados antes de usar este modelo en una universidad.
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Detective de Fugas}
+\end{Jefe}
+
+% ============================================================
 % CIERRE
 % ============================================================
 \section*{Hoja de logros y soluciones}
@@ -1100,7 +1584,8 @@ el modelo. Para explorar: un tercer bloque convolucional, o 32 y 64 filtros en l
     {\fontsize{28}{32}\selectfont\bfseries\color{RosaFuerte}\theXpTotal~XP}\\[4pt]
     \Insignia{Domador de la GPU}\;\Insignia{Maestra de JAX}\\[4pt]
     \Insignia{Aprendiz de Redes}\;\Insignia{Entrenador de Dígitos}\\[4pt]
-    \Insignia{Maestra de la Compilación}\;\Insignia{Cazadora de Bordes}};
+    \Insignia{Maestra de la Compilación}\;\Insignia{Cazadora de Bordes}\\[4pt]
+    \Insignia{Alquimista de Arrow}\;\Insignia{Piloto de la GPU Tabular}\;\Insignia{Detective de Fugas}};
 \end{tikzpicture}
 \end{center}
 
@@ -1146,6 +1631,27 @@ el modelo. Para explorar: un tercer bloque convolucional, o 32 y 64 filtros en l
 (3) (lote, canales, alto, ancho); en escala de grises, 1 canal.
 (4) Los filtros se reutilizan en toda la imagen (menos parámetros), pero cada filtro se aplica en las 784 posiciones (más cálculo).
 (5) Los aciertos están en la diagonal; los errores, fuera de ella (la casilla fila 4, columna 9 cuenta los 4 clasificados como 9).
+
+\medskip\textbf{Alquimista de Arrow.}
+(1) Los nulos, con un bitmap de validez de 1 bit por valor; los strings, con un buffer de offsets y otro de bytes.
+(2) SIMD, hilos (un trozo de columna por núcleo) y consulta (operaciones independientes a la vez).
+(3) Se divide en trozos, cada uno con su tabla hash local, y luego se reducen: funciona con sum, count, min, max y mean.
+(4) Que Polars lee los mismos buffers de Arrow sin duplicarlos.
+(5) Es mayormente de un solo hilo y eager sin optimizar la consulta; además necesita de 5 a 10 veces la RAM del dataset y trata los nulos de forma inconsistente.
+
+\medskip\textbf{Piloto de la GPU tabular.}
+(1) Toda la consulta vuelve a la CPU sin avisar, salvo que uses \texttt{raise\_on\_fail=True}.
+(2) Con 1000 filas no gana por el costo fijo; con 10 millones de filas y una agregación por grupos, sí.
+(3) Porque un número por categoría inventa un orden y unas distancias que no existen.
+(4) Porque se usan los datos de prueba para decidir; lo correcto es validación o validación cruzada.
+(5) De quienes no aprueban, qué fracción encuentra el modelo; el objetivo es dar apoyo a quien lo necesita.
+
+\medskip\textbf{Detective de fugas.}
+(1) Porque sin la columna \texttt{Health\_condition} los modelos apenas superan la línea base de 73\,\%: la exactitud venía de una fuga.
+(2) Solo con el entrenamiento, para no filtrar información de la prueba.
+(3) Porque cada pregunta compara una columna con un umbral, así que la escala no importa.
+(4) La probabilidad de que el modelo dé más puntaje a una persona con depresión que a una sin ella; se calcula con los puntajes, no con un corte.
+(5) No es un diagnóstico; equidad y privacidad (medir la sensibilidad por grupo, consentimiento y confidencialidad); calidad de datos.
 \end{tcolorbox}
 
 \end{document}
