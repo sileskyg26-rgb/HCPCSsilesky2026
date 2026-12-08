@@ -1,0 +1,1657 @@
+% ============================================================
+% Notas de estudio, dia 2: conceptos de GPU (presentacion y leccion 03)
+% y JAX (leccion 04). Compilar con: pdflatex Notas.tex (dos pasadas)
+% ============================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{../../Comun/HpcEstilo}
+
+\renewcommand{\HpcEncabezado}{Día 2 · GPU, JAX, DL y Rapids}
+
+\begin{document}
+
+% ============================================================
+% PORTADA
+% ============================================================
+\begin{titlepage}
+\begin{tikzpicture}[remember picture,overlay]
+  \fill[RosaPolvo] (current page.north west) rectangle ([yshift=-9cm]current page.north east);
+  \fill[RosaChicle!60] ([yshift=-9cm]current page.north west) rectangle ([yshift=-9.4cm]current page.north east);
+  \foreach \X/\Y/\R in {3/-2.2/0.6,16/-1.6/0.8,18.5/-6.5/0.5,5/-7.2/0.9,11/-7.6/0.4}{
+    \fill[white,opacity=0.35] ([xshift=\X cm,yshift=\Y cm]current page.north west) circle (\R);
+  }
+\end{tikzpicture}
+\vspace*{2.2cm}
+\begin{center}
+  {\fontsize{38}{42}\selectfont\bfseries\color{Ciruela} Notas de estudio}\\[10pt]
+  {\Large\color{RosaProfundo}\bfseries Día 2 · GPU y JAX}\\[1.4cm]
+  \Insignia{Presentación de GPU}\quad\Insignia{Lección 03}\quad\Insignia{Lección 04}\quad\Insignia{PyTorch y Flax}
+\end{center}
+\vspace{3.2cm}
+\begin{tcolorbox}[colback=RosaClaro,colframe=RosaProfundo,arc=6pt,boxrule=1pt]
+\textbf{Qué cubren estas notas}
+\begin{itemize}
+  \item La presentación \emph{GPU concepts} de Christian Asch (15 cuadros).
+  \item Lección 03: cómo ejecuta trabajo una GPU y cuánto cuesta llevarle los datos.
+  \item Lección 04: JAX con arreglos, \texttt{jit} y \texttt{vmap}.
+  \item La presentación \emph{PyTorch y Flax} de Josef Ruzicka (17 diapositivas).
+  \item Lecciones 01 (PyTorch), 02 (Flax) y 03 (extra, red convolucional) de Josef Ruzicka.
+  \item La presentación de Luis Carlos N. Todd y sus lecciones Rapids 01 (cuDF, cuML y CRISP-DM) y 02 (riesgo de depresión).
+\end{itemize}
+\end{tcolorbox}
+\vfill
+\begin{center}\color{RosaProfundo}\small Costa Rica High Performance Computing School · 2026\end{center}
+\end{titlepage}
+
+\tableofcontents
+\clearpage
+
+% ============================================================
+% PARTE 1: PRESENTACION
+% ============================================================
+\section{La presentación: cómo piensa una GPU}
+
+\begin{Mision}{Dos diseños para dos metas}{40}
+\begin{itemize}
+  \item \textbf{CPU}: pocos núcleos rápidos y flexibles, con caché grande, control y
+        predicción. Meta: \emph{terminar una tarea rápido}.
+  \item \textbf{GPU}: miles de núcleos simples con cachés pequeñas. Meta:
+        \emph{terminar muchas tareas idénticas por segundo}.
+\end{itemize}
+Cada núcleo de GPU es mucho más lento que uno de CPU: la GPU gana por
+cantidad. En Kabré (medido con las lecciones del curso):
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[ybar,ymode=log,ymin=1,ymax=80000,width=12cm,height=5.6cm,
+  symbolic x coords={cpu,gpu},xtick=data,xticklabels={Nodo CPU \texttt{kura},GPU L40S},
+  bar width=26pt,enlarge x limits=0.5,ylabel={Escala log},
+  point meta=explicit symbolic,nodes near coords,
+  every node near coord/.append style={font=\scriptsize,text=Ciruela},
+  axis lines*=left,ymajorgrids,grid style={RosaPolvo}]
+  \addplot[fill=RosaChicle,draw=Ciruela] coordinates {(cpu,20) [20 núcleos] (gpu,18176) [18\,176 núcleos]};
+\end{axis}
+\end{tikzpicture}
+\end{center}
+Memoria: 65~GB/s en el nodo \texttt{kura} frente a 638~GB/s en la L40S.
+\end{Mision}
+
+\begin{Mision}{La GPU es un invitado: la CPU manda}{50}
+La \textbf{CPU} (\emph{host}) ejecuta Python y decide qué lanzar. La
+\textbf{GPU} (\emph{dispositivo}) ejecuta \emph{kernels} sobre datos que ya
+tiene en su propia memoria. Las memorias están separadas, así que los datos
+se copian por el bus \textbf{PCIe}, el enlace más lento del sistema.
+
+\begin{center}
+\begin{tikzpicture}[Bloque/.style={draw=Ciruela,rounded corners=5pt,minimum width=3.6cm,minimum height=1.5cm,
+    align=center,font=\footnotesize\bfseries,line width=0.9pt}]
+  \node[Bloque,fill=RosaClaro] (H) {Host\\{\scriptsize CPU y memoria del host}};
+  \node[Bloque,fill=RosaPolvo,right=4.2cm of H] (D) {Dispositivo\\{\scriptsize GPU y memoria de GPU}};
+  \draw[{Stealth}-{Stealth},line width=2pt,RosaFuerte] (H)--(D)
+    node[midway,above,font=\scriptsize,text=Ciruela] {PCIe $\sim$10~GB/s};
+  \node[below=3pt of D,font=\scriptsize,text=Ciruela] {copia interna: 638~GB/s};
+\end{tikzpicture}
+\end{center}
+Medido en un nodo L40S de Kabré: copia host a dispositivo (memoria paginable)
+9.9~GB/s y copia dispositivo a dispositivo 638~GB/s.
+
+\textbf{La vida de un cómputo en GPU}: crear datos $\to$ copiar al
+dispositivo $\to$ lanzar $\to$ corre el kernel $\to$ copiar de vuelta.
+El lanzamiento \emph{retorna de inmediato}, así que hay que esperar a la
+GPU antes de leer el reloj.
+\end{Mision}
+
+\begin{Mision}{¿Cuándo vale la pena el viaje?}{50}
+Todo lanzamiento tiene un costo fijo. Con arreglos pequeños gana la CPU;
+con arreglos grandes gana la GPU, y hay un tamaño de equilibrio.
+
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[width=11cm,height=5.8cm,xmode=log,ymode=log,xmin=1e3,xmax=1e8,ymin=1,ymax=1e5,
+  xlabel={Elementos del arreglo},ylabel={Tiempo por operación (esquema)},
+  grid=both,grid style={RosaPolvo!60},thick,domain=1e3:1e8,samples=50,
+  legend pos=north west,legend style={font=\scriptsize,fill=RosaClaro,draw=RosaChicle}]
+  \addplot[color=RosaChicle] {0.002*x};
+  \addlegendentry{CPU}
+  \addplot[color=Ciruela] {40+0.0002*x};
+  \addlegendentry{GPU (costo fijo + pendiente baja)}
+\end{axis}
+\end{tikzpicture}\\[2pt]
+{\scriptsize Esquema de la presentación: no son mediciones.}
+\end{center}
+\end{Mision}
+
+\begin{Mision}{Kernels, hilos, bloques y warps}{70}
+Un \textbf{kernel} es una función pequeña, escrita para \emph{un} elemento,
+que ejecutan muchos hilos a la vez. No hay bucle: lo reemplazan los hilos.
+Cada hilo calcula su propio índice:
+\begin{center}
+\fbox{\(\text{elemento}=\text{índice de bloque}\times\text{tamaño de bloque}+\text{índice de hilo}\)}
+\end{center}
+\begin{center}
+\begin{tikzpicture}[Hilo/.style={draw=Ciruela,minimum width=0.62cm,minimum height=0.55cm,font=\scriptsize,fill=RosaClaro},
+  Esta/.style={Hilo,fill=RosaFuerte,text=white,font=\scriptsize\bfseries}]
+  \foreach \B in {0,1,2}{
+    \node[font=\scriptsize\bfseries,text=Ciruela,anchor=east] at ({\B*3.1+0.05},0.9) {bloque \B};
+    \foreach \H in {0,1,2,3}{
+      \pgfmathtruncatemacro{\E}{\B*4+\H}
+      \ifnum\E=9
+        \node[Esta] at ({\B*3.1+\H*0.66+0.1},0) {\E};
+      \else
+        \node[Hilo] at ({\B*3.1+\H*0.66+0.1},0) {\E};
+      \fi
+    }
+  }
+\end{tikzpicture}\\[2pt]
+{\scriptsize Ejemplo: bloque 2, hilo 1, tamaño de bloque 4 $\Rightarrow$ elemento 9.}
+\end{center}
+\begin{itemize}
+  \item \textbf{Malla (\emph{grid})}: todos los hilos de un lanzamiento; se agrupan en \textbf{bloques}.
+  \item \textbf{SM} (multiprocesador de flujo): todos los hilos de un bloque corren en el
+        mismo SM y comparten su memoria rápida. V100: 80 SM; L40S: 142 SM.
+  \item \textbf{Warp}: 32 hilos que avanzan juntos con una sola instrucción a la vez. Si un
+        \texttt{if} hace que unos hilos tomen una rama y otros otra, \emph{se pagan las dos ramas}.
+  \item \textbf{Coalescencia}: que el hilo $i$ lea el elemento $i$ permite un solo bloque de
+        lectura. Si lee el elemento $8i$, son ocho lecturas separadas, casi todas de
+        bytes que nadie pidió. Mismo kernel, misma aritmética: la correspondencia
+        hilo-elemento fija la velocidad.
+\end{itemize}
+\end{Mision}
+
+\begin{Mision}{Precisión y pila de software}{40}
+\textbf{float32 o float64} depende de la tarjeta, medido con un kernel de mucha aritmética:
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[ybar,ymode=log,ymin=0.01,ymax=3,width=11cm,height=5cm,
+  symbolic x coords={v100,l40s},xtick=data,xticklabels={Tesla V100,L40S},bar width=24pt,
+  enlarge x limits=0.5,ylabel={Tasa de float64 respecto a float32},
+  point meta=explicit symbolic,nodes near coords,
+  every node near coord/.append style={font=\scriptsize,text=Ciruela},
+  axis lines*=left,ymajorgrids,grid style={RosaPolvo}]
+  \addplot[fill=RosaFuerte,draw=Ciruela] coordinates {(v100,0.5) [2$\times$ más lento] (l40s,0.023) [43$\times$ más lento]};
+\end{axis}
+\end{tikzpicture}
+\end{center}
+\textbf{Pila}: CuPy (arreglos al estilo NumPy), Numba-CUDA (kernels en Python), JAX y
+PyTorch (arreglos con gradientes), RAPIDS cuDF (tablas), y debajo las bibliotecas
+CUDA (cuBLAS, cuFFT, cuSPARSE), el controlador y la GPU. La IA corre en GPU porque
+una capa de red neuronal es un producto de matrices: millones de multiplicaciones
+y sumas independientes.
+\end{Mision}
+
+\begin{Mision}{¿Es mi problema un problema de GPU?}{40}
+\begin{center}
+\begin{tabular}{@{}p{6.2cm}p{6.2cm}@{}}
+\toprule
+\textbf{Buen ajuste} & \textbf{Mal ajuste}\\
+\midrule
+Arreglos grandes con la misma operación en todas partes & Arreglos pequeños: domina el costo de lanzar\\
+Muchos pasos con los datos \emph{quietos} en la GPU & Datos que van y vuelven en cada paso\\
+Acceso a memoria regular y predecible & Lógica con muchas ramas o estrictamente secuencial\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Las dos GPU de Kabré} (una por nodo, compartida entre los trabajos del nodo):
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & \textbf{NVIDIA L40S (2023)} & \textbf{Tesla V100 (2017)}\\
+\midrule
+Memoria & 46~GB & 32~GB\\
+SM y núcleos & 142 SM, 18\,176 núcleos & 80 SM, 5\,120 núcleos\\
+float64 & 43$\times$ más lento & 2$\times$ más lento\\
+Partición & \texttt{nukwa-l40s} (7 nodos) & \texttt{nukwa-v100} (4 nodos)\\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{Mision}
+
+% ============================================================
+% PARTE 2: LECCION 03
+% ============================================================
+\clearpage
+\section{Lección 03: GPU y el costo de los datos}
+
+\begin{Mision}{Muchos trabajadores lentos, lanzados desde la CPU}{50}
+CuPy replica la API de NumPy; cada operación lanza uno o más kernels. Al
+comparar \texttt{a *= 2} en NumPy y en CuPy con tamaños crecientes:
+\begin{itemize}
+  \item Para arreglos pequeños el tiempo de GPU es \textbf{plano}, hasta cerca de
+        $10^5$--$10^6$ elementos: es el costo fijo de lanzar un kernel.
+  \item Más allá ambos crecen con $n$. La ventaja de la GPU es aproximadamente la
+        razón entre los \textbf{anchos de banda} de las dos memorias, porque
+        \texttt{a *= 2} hace una multiplicación por cada 16 bytes movidos.
+  \item La ventaja es mayor mientras el arreglo todavía cabe en la caché L2 de la GPU.
+\end{itemize}
+\textbf{Cómo medir bien}: el tiempo de GPU se toma con \emph{eventos de CUDA} en el
+propio dispositivo (\texttt{gpu.time\_device}); medir desde la CPU incluiría
+esperas que no son del kernel.
+\end{Mision}
+
+\begin{Mision}{La memoria del dispositivo y el costo de llegar a ella}{60}
+La memoria de la GPU es rápida (cientos de GB/s) pero separada. Las
+transferencias suelen ser de \textbf{uno a dos órdenes de magnitud} más lentas
+que la memoria del dispositivo. Consecuencias:
+\begin{itemize}
+  \item Mantén los datos en la GPU a lo largo de muchas operaciones: una vez de
+        entrada y una vez de salida.
+  \item Una aceleración reportada solo para el kernel no dice nada del programa
+        completo si este mueve datos en cada llamada.
+  \item Los arreglos del host del curso son memoria \emph{paginable} ordinaria;
+        la memoria fijada transfiere más rápido pero es un recurso escaso.
+\end{itemize}
+\begin{lstlisting}
+import numpy as np
+import cupy as cp
+
+HostData = np.ones(2**26)        # 512 MiB de float64
+DeviceData = cp.empty(2**26)
+DeviceData.set(HostData)         # host -> dispositivo (PCIe)
+HostData[:] = DeviceData.get()   # dispositivo -> host (PCIe)
+\end{lstlisting}
+\textbf{La línea base importa.} Para una malla de $4096\times4096$, contra NumPy
+en un núcleo la GPU gana desde el primer paso; contra Numba paralelo en todos
+los núcleos, las transferencias tardan varios pasos en recuperarse. Una
+afirmación debe decir cuál comparación se hizo. El ejercicio
+\texttt{offload.py} pide calcular este punto de equilibrio.
+\end{Mision}
+
+\begin{Pista}
+En la GPU de Kabré el trabajo cae en un nodo \emph{compartido}: la memoria que ves
+ocupada (\texttt{cp.cuda.runtime.memGetInfo()}) la usan todos los procesos del nodo.
+\end{Pista}
+
+\begin{Mision}{La precisión también es una decisión de hardware}{40}
+Un kernel con muchas operaciones por byte (un polinomio por Horner con 512
+términos) muestra la razón entre float32 y float64 directamente.
+\begin{itemize}
+  \item Kernel \textbf{limitado por memoria} (como el paso de calor): en float32 mueve la
+        mitad de los bytes, así que gana como máximo cerca de $2\times$.
+  \item Kernel \textbf{limitado por cómputo}: puede ganar la razón completa de la tarjeta.
+  \item Si float32 es \emph{suficientemente exacto} se responde contra una referencia:
+        la tolerancia de calor es $2\times10^{-4}$ en float32 y $10^{-11}$ en float64.
+\end{itemize}
+\end{Mision}
+
+\begin{Jefe}{Guardián de la GPU}{100}
+\begin{enumerate}
+  \item ¿Por qué el tiempo de GPU es plano con arreglos pequeños?
+  \item ¿Cuál es el enlace más lento entre host y dispositivo, y qué regla de diseño implica?
+  \item ¿Qué elemento procesa el hilo 3 del bloque 5 con tamaño de bloque 32?
+  \item ¿Cuántas veces es más lento float64 en la L40S y en la V100?
+  \item Un kernel limitado por memoria pasa de float64 a float32: ¿qué ganancia máxima esperas?
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Domador de la GPU}
+\end{Jefe}
+
+% ============================================================
+% PARTE 3: LECCION 04 JAX
+% ============================================================
+\clearpage
+\section{Lección 04: JAX, \texttt{jit} y \texttt{vmap}}
+
+\begin{Mision}{Arreglos inmutables y float64}{50}
+\texttt{jax.numpy} sigue la API de NumPy y sus arreglos viven en el dispositivo
+por defecto (la GPU, si hay una). Son \textbf{inmutables}: no se asigna sobre
+ellos, se crea un arreglo nuevo con \texttt{.at[...].set(...)}.
+\begin{lstlisting}
+import jax
+
+# float64 viene desactivado: activarlo antes de crear arreglos
+jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp
+
+Grid = jnp.zeros((4, 4))
+# Inmutable: devuelve un arreglo nuevo, no modifica Grid
+NewGrid = Grid.at[1:-1, 1:-1].set(1.0)
+\end{lstlisting}
+\textbf{GPU compartida}: fija \texttt{XLA\_PYTHON\_CLIENT\_PREALLOCATE=false}. Por
+defecto JAX reserva el 75\,\% de la memoria de la GPU al iniciar, la necesite o no,
+y deja sin memoria a quienes comparten el nodo.
+\end{Mision}
+
+\begin{Mision}{\texttt{jit}: trazar, compilar y reutilizar}{80}
+\texttt{jax.jit} compila con el compilador XLA. La \textbf{primera llamada} con una
+forma y un dtype dados \emph{traza} la función (la ejecuta con valores abstractos
+para registrar las operaciones) y la compila. Las siguientes con las mismas
+formas reutilizan el código.
+
+\begin{center}
+\begin{tikzpicture}[Etapa/.style={draw=Ciruela,rounded corners=4pt,fill=RosaClaro,minimum width=2.6cm,
+    minimum height=0.95cm,align=center,font=\scriptsize\bfseries,line width=0.8pt},
+  Flecha/.style={-{Stealth},line width=1.2pt,RosaFuerte}]
+  \node[Etapa] (A) {Llamada\\{\tiny forma y dtype}};
+  \node[Etapa,right=0.9cm of A] (B) {Trazado\\{\tiny valores abstractos}};
+  \node[Etapa,fill=RosaFuerte,text=white,right=0.9cm of B] (C) {Compilación\\{\tiny XLA}};
+  \node[Etapa,right=0.9cm of C] (D) {Código en caché\\{\tiny llamadas rápidas}};
+  \draw[Flecha] (A)--(B); \draw[Flecha] (B)--(C); \draw[Flecha] (C)--(D);
+  \draw[Flecha,dashed] (D.south) -- ++(0,-0.7) -| node[pos=0.25,below,font=\tiny,text=Ciruela]
+    {forma, dtype o argumento estático nuevos: recompila} (A.south);
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+  \item El flujo de control de Python que depende de los \emph{valores} de un arreglo
+        no se puede trazar.
+  \item Los ciclos de longitud conocida usan \texttt{jax.lax.fori\_loop}.
+  \item La longitud del ciclo (\texttt{steps}) como \textbf{argumento estático} es parte
+        del programa compilado: un valor nuevo compila otra vez (en la lección,
+        \texttt{steps=200} dos veces: la segunda es rápida).
+  \item Ejercicio 1: \texttt{run} con \texttt{fori\_loop}, \texttt{jax.jit} y \texttt{steps}
+        estático.
+\end{itemize}
+\end{Mision}
+
+\begin{Mision}{Trabajo asíncrono: mide con \texttt{block\_until\_ready}}{50}
+JAX despacha el trabajo de forma \textbf{asíncrona}, igual que CuPy: la llamada
+retorna en cuanto el trabajo queda en cola. Sin esperar, los tiempos no significan nada.
+\begin{lstlisting}
+import time
+
+Function = jax.jit(lambda Matrix: Matrix @ Matrix)
+Data = jnp.ones((4096, 4096))
+Function(Data).block_until_ready()   # compilar fuera de la medición
+Start = time.perf_counter()
+Result = Function(Data)
+Queued = time.perf_counter() - Start        # solo encolar
+Result.block_until_ready()
+Finished = time.perf_counter() - Start      # resultado listo
+\end{lstlisting}
+\begin{center}
+\begin{tikzpicture}
+  \fill[RosaChicle] (0,0) rectangle (0.5,0.5);
+  \fill[RosaFuerte] (0.5,0) rectangle (8,0.5);
+  \draw[-{Stealth},thick,Ciruela] (0.25,0.75) -- (0.25,0.55);
+  \node[font=\scriptsize,text=Ciruela,anchor=south] at (0.25,0.78) {retorna ($\sim$ms)};
+  \draw[-{Stealth},thick,Ciruela] (8,0.75) -- (8,0.55);
+  \node[font=\scriptsize,text=Ciruela,anchor=south] at (8,0.78) {resultado listo};
+  \node[font=\scriptsize,anchor=west] at (0,-0.4) {Encolar vs.\ terminar: mide el segundo tiempo.};
+\end{tikzpicture}
+\end{center}
+\end{Mision}
+
+\begin{Mision}{\texttt{vmap}: lotes sin escribir ciclos}{60}
+Un estudio de parámetros ejecuta el mismo modelo con muchas entradas.
+\texttt{jax.vmap} convierte una función de una entrada en una función de un lote, y
+XLA compila el lote como \emph{un solo cómputo} en lugar de muchos lanzamientos.
+\begin{lstlisting}
+import jax
+import jax.numpy as jnp
+
+# in_axes: None = no se agrupa; 0 = se agrupa por la primera dimensión
+ScaleBatch = jax.vmap(lambda Value, Factor: Value * Factor, in_axes=(None, 0))
+Factors = jnp.linspace(0.05, 0.25, 5)
+Output = ScaleBatch(jnp.ones(3), Factors)   # forma (5, 3)
+\end{lstlisting}
+\textbf{Cuándo rinde}: cuando cada problema es demasiado pequeño para ocupar la
+GPU (una malla de $32\times32$ da trabajo para unos pocos miles de hilos por
+paso); el lote llena el dispositivo. Si cada problema ya llena la GPU, el lote
+gana poco y hasta puede ser más lento. \textbf{Mide antes de suponer.}
+Ejercicio 2: \texttt{run\_many} con \texttt{vmap} sobre \texttt{r}.
+\end{Mision}
+
+\begin{Mision}{Una comparación CPU/GPU validada}{50}
+La misma función compilada corre en cualquier dispositivo que JAX conozca. Receta:
+\begin{enumerate}
+  \item Coloca la entrada en CPU y en GPU con \texttt{jax.device\_put}.
+  \item Verifica que las respuestas coinciden entre sí \emph{y} con la solución exacta.
+  \item Compara tiempos con la mediana, la compilación aparte y
+        \texttt{block\_until\_ready}.
+  \item Compara con \textbf{tolerancia}: XLA puede reordenar o fusionar operaciones de
+        punto flotante distinto en cada backend, así que no esperes coincidencia bit a bit.
+\end{enumerate}
+\textbf{Una afirmación válida nombra}: ambos dispositivos, la malla, el dtype
+(float64 es lento en la L40S; prueba float32 y compara el error), la cantidad de
+hilos de CPU y que la primera llamada (compilación) se excluye y se reporta aparte.
+\end{Mision}
+
+\begin{Jefe}{Maestra de JAX}{100}
+\begin{enumerate}
+  \item ¿Por qué \texttt{u[1:-1,1:-1] = x} no funciona con arreglos de JAX y qué se usa?
+  \item ¿Qué dispara una nueva compilación de una función con \texttt{jit}?
+  \item ¿Por qué una medición sin \texttt{block\_until\_ready} es engañosa?
+  \item ¿Cuándo conviene \texttt{vmap} y cuándo puede salir más lento?
+  \item ¿Por qué se compara con tolerancia y no con igualdad exacta?
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Maestra de JAX}
+\end{Jefe}
+
+% ============================================================
+% PARTE 4: PRESENTACION PYTORCH Y FLAX
+% ============================================================
+\clearpage
+\section{La presentación: PyTorch y Flax}
+
+\emph{Fuente: «PyTorch y Flax. Una introducción breve a los frameworks de
+aprendizaje profundo», Josef Ruzicka, Escuela de HPC de Costa Rica 2026
+(17 diapositivas).}
+
+\begin{Mision}{¿Qué es un framework de aprendizaje profundo?}{50}
+Es lo que no quieres escribir a mano. Sin framework tendrías que escribir los
+kernels de GPU, derivar a mano cada capa y volver a derivar cada vez que
+cambia el modelo.
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Pieza} & \textbf{Qué da} & \textbf{PyTorch / JAX}\\
+\midrule
+Tensores & arreglos como los de NumPy, que pueden vivir en la GPU & \texttt{torch.Tensor} / \texttt{jax.Array}\\
+Derivadas automáticas & la derivada exacta de cualquier cálculo con esos arreglos & \texttt{loss.backward()} / \texttt{jax.grad(f)}\\
+Piezas listas & capas, funciones de pérdida y optimizadores & \texttt{torch.nn}, \texttt{torch.optim} / \texttt{flax.nnx}, \texttt{optax}\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Un framework = NumPy en la GPU + derivadas automáticas + piezas listas.}
+Los más usados:
+\begin{itemize}
+  \item \textbf{PyTorch} (Meta, 2016): se escribe como Python normal y cada línea se ejecuta
+        al momento. El más usado en investigación y en muchos modelos grandes.
+  \item \textbf{JAX + Flax} (Google, 2018): JAX es NumPy que se puede derivar
+        (\texttt{grad}) y compilar (\texttt{jit}); Flax es la biblioteca de redes sobre JAX.
+  \item \textbf{TensorFlow / Keras} (Google, 2015): muy presente en la industria y en
+        dispositivos móviles; Keras es una interfaz de alto nivel.
+\end{itemize}
+Las ideas son las mismas en todos: lo que se aprende en uno sirve en los demás.
+\end{Mision}
+
+\begin{Mision}{Redes neuronales, en breve}{70}
+\textbf{Una neurona}: multiplicar, sumar y doblar.
+\[
+  y=\operatorname{ReLU}(w_1x_1+w_2x_2+w_3x_3+b),\qquad \operatorname{ReLU}(z)=\max(0,z)
+\]
+Los pesos $w_i$ y el sesgo $b$ son los \textbf{parámetros}: lo que la red aprende.
+Sin la activación, apilar capas sería lo mismo que tener una sola.
+
+\textbf{Una red totalmente conectada} (cada neurona ve todas las salidas de la
+capa anterior), la del problema de dígitos:
+\begin{center}
+\begin{tikzpicture}[Neurona/.style={circle,draw=Ciruela,fill=RosaClaro,minimum size=0.42cm,inner sep=0pt},
+  Salida/.style={Neurona,fill=RosaFuerte},Lin/.style={RosaChicle!70,line width=0.3pt}]
+  \foreach \I in {0,1,2,3}{\node[Neurona] (E\I) at (0,{-\I*0.75}) {};}
+  \foreach \J in {0,1,2,3}{\node[Neurona,fill=RosaPolvo] (O\J) at (3.6,{-\J*0.75}) {};}
+  \foreach \K in {0,1,2}{\node[Salida] (S\K) at (7.2,{-0.375-\K*0.75}) {};}
+  \foreach \I in {0,1,2,3}{\foreach \J in {0,1,2,3}{\draw[Lin] (E\I)--(O\J);}}
+  \foreach \J in {0,1,2,3}{\foreach \K in {0,1,2}{\draw[Lin] (O\J)--(S\K);}}
+  \node[font=\Large,text=RosaProfundo] at (0,-3.3) {\vdots};
+  \node[font=\Large,text=RosaProfundo] at (3.6,-3.3) {\vdots};
+  \node[font=\Large,text=RosaProfundo] at (7.2,-2.75) {\vdots};
+  \node[font=\scriptsize\bfseries,text=Ciruela] at (0,0.6) {784 píxeles};
+  \node[font=\scriptsize\bfseries,text=Ciruela] at (3.6,0.6) {128 neuronas + ReLU};
+  \node[font=\scriptsize\bfseries,text=Ciruela] at (7.2,0.6) {10 puntajes};
+\end{tikzpicture}
+\end{center}
+\[
+  h=\operatorname{ReLU}(W_1x+b_1),\qquad \text{puntajes}=W_2h+b_2
+\]
+La predicción es el dígito con el puntaje más alto. Los parámetros son
+$784\times128+128\times10$ pesos más los sesgos ($128+10$): \textbf{101\,770}.
+Una capa entera es una multiplicación de matrices, justo lo que una GPU hace rápido.
+\end{Mision}
+
+\begin{Mision}{Aprender es ajustar los pesos}{60}
+\begin{enumerate}
+  \item La \textbf{pérdida} mide cuánto se equivoca la red en un lote de ejemplos (para
+        clasificar: la entropía cruzada).
+  \item El \textbf{gradiente} $\partial L/\partial w$ dice hacia dónde crece la pérdida
+        para cada peso. El framework lo calcula: es el \emph{autograd}.
+  \item Un paso en dirección contraria: $w\leftarrow w-\eta\,\dfrac{\partial L}{\partial w}$,
+        con $\eta$ la \textbf{tasa de aprendizaje} (el tamaño del paso).
+\end{enumerate}
+Repetir con muchos lotes es \textbf{entrenar}; una pasada por todos los datos es una
+\textbf{época}. El ciclo, igual en PyTorch y en Flax:
+\begin{center}
+\begin{tikzpicture}[Etapa/.style={draw=Ciruela,rounded corners=4pt,fill=RosaClaro,minimum width=2.5cm,
+    minimum height=1.05cm,align=center,font=\scriptsize\bfseries,line width=0.8pt},
+  Flecha/.style={-{Stealth},line width=1.2pt,RosaFuerte}]
+  \node[Etapa] (A) {1. Mover datos\\{\tiny lote al dispositivo}};
+  \node[Etapa,right=0.5cm of A] (B) {2. Predecir\\{\tiny logits = modelo(x)}};
+  \node[Etapa,right=0.5cm of B] (C) {3. Pérdida\\{\tiny loss(logits, y)}};
+  \node[Etapa,fill=RosaFuerte,text=white,right=0.5cm of C] (D) {4. Gradientes\\{\tiny autograd}};
+  \node[Etapa,right=0.5cm of D] (E) {5. Actualizar\\{\tiny el optimizador}};
+  \foreach \P/\Q in {A/B,B/C,C/D,D/E}{\draw[Flecha] (\P)--(\Q);}
+  \draw[Flecha,dashed] (E.south) -- ++(0,-0.6) -| node[pos=0.25,below,font=\tiny,text=Ciruela]
+    {siguiente lote} (A.south);
+\end{tikzpicture}
+\end{center}
+Cambia cómo se piden los gradientes (paso 4) y si el paso se ejecuta línea por
+línea o como un programa compilado.
+\end{Mision}
+
+\begin{Mision}{El mismo modelo en las dos bibliotecas}{80}
+Casi línea por línea igual: una clase con sus capas y su cálculo.
+\begin{lstlisting}
+# PyTorch
+class MLP(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.LayerOne = nn.Linear(784, 128)
+        self.LayerTwo = nn.Linear(128, 10)
+
+    def forward(self, Input):
+        Hidden = torch.relu(self.LayerOne(Input))
+        return self.LayerTwo(Hidden)
+
+Model = MLP().to(Device)   # el dispositivo se elige a mano
+\end{lstlisting}
+\begin{lstlisting}
+# Flax NNX
+class MLP(nnx.Module):
+    def __init__(self, *, rngs):
+        self.LayerOne = nnx.Linear(784, 128, rngs=rngs)
+        self.LayerTwo = nnx.Linear(128, 10, rngs=rngs)
+
+    def __call__(self, Input):
+        Hidden = nnx.relu(self.LayerOne(Input))
+        return self.LayerTwo(Hidden)
+
+Model = MLP(rngs=nnx.Rngs(0))   # la aleatoriedad es explícita
+\end{lstlisting}
+\textbf{El paso de entrenamiento} es donde difieren: PyTorch \emph{registra lo que
+pasó} y deriva hacia atrás; JAX \emph{transforma lo que se va a calcular}.
+\begin{lstlisting}
+# PyTorch: derivar hacia atrás, línea por línea
+Logits = Model(Batch)
+Loss = LossFunction(Logits, Labels)
+Optimizer.zero_grad()
+Loss.backward()      # llena p.grad
+Optimizer.step()
+\end{lstlisting}
+\begin{lstlisting}
+# Flax: transformar una función y compilar
+def LossFunction(Model, Batch, Labels):
+    return CrossEntropy(Model(Batch), Labels)
+
+@nnx.jit             # compila el paso entero
+def TrainStep(Model, Optimizer, Batch, Labels):
+    GradFunction = nnx.value_and_grad(LossFunction)
+    Loss, Grads = GradFunction(Model, Batch, Labels)
+    Optimizer.update(Model, Grads)
+    return Loss
+\end{lstlisting}
+\end{Mision}
+
+\begin{Mision}{Ejecución inmediata frente a compilada}{60}
+\begin{center}
+\begin{tikzpicture}[x=0.52cm]
+  \node[anchor=east,font=\scriptsize\bfseries,text=Ciruela,align=right] at (-0.3,1.0) {PyTorch\\{\tiny inmediata}};
+  \foreach \I in {0,...,13}{
+    \fill[RosaChicle,rounded corners=1pt] ({\I*1.4},0.75) rectangle ({\I*1.4+0.9},1.25);
+  }
+  \node[anchor=east,font=\scriptsize\bfseries,text=Ciruela,align=right] at (-0.3,-0.4) {JAX + jit\\{\tiny compilada}};
+  \fill[Ciruela,rounded corners=1pt] (0,-0.65) rectangle (5.5,-0.15);
+  \node[font=\tiny,text=white] at (2.75,-0.4) {1.ª llamada: trazar y compilar (XLA)};
+  \foreach \I in {0,...,5}{
+    \fill[RosaFuerte,rounded corners=1pt] ({6.2+\I*2.2},-0.65) rectangle ({6.2+\I*2.2+1.5},-0.15);
+  }
+  \draw[-{Stealth},thick,Carbon] (0,-1.15) -- (19.6,-1.15) node[right,font=\tiny] {tiempo};
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+  \item \textbf{PyTorch}: un lanzamiento por operación (matmul, relu, matmul, pérdida,
+        \emph{backward}), decidido línea por línea.
+  \item \textbf{JAX con \texttt{jit}}: la primera llamada traza y compila; luego es un
+        solo programa por llamada. Se paga una vez por forma y tipo.
+\end{itemize}
+Compilar cuesta al principio y ahorra en cada llamada siguiente: ¿cuál gana? Los
+cuadernos lo \emph{miden}.
+\end{Mision}
+
+\begin{Mision}{Mapa PyTorch $\leftrightarrow$ Flax NNX}{50}
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & \textbf{PyTorch} & \textbf{Flax NNX}\\
+\midrule
+Un modelo & \texttt{nn.Module}, método \texttt{forward} & \texttt{nnx.Module}, método \texttt{\_\_call\_\_}\\
+Una capa & \texttt{nn.Linear(784, 128)} & \texttt{nnx.Linear(784, 128, rngs=rngs)}\\
+Aleatoriedad & semilla global & explícita: \texttt{rngs=nnx.Rngs(0)}\\
+Dispositivo & \texttt{.to(device)}, a mano & automático (la GPU, si hay una)\\
+Gradientes & \texttt{loss.backward()} (se acumulan) & \texttt{nnx.value\_and\_grad(loss\_fn)}\\
+Optimizador & \texttt{torch.optim.Adam(params)} & \texttt{nnx.Optimizer(model, optax.adam(lr), \ldots)}\\
+Compilar & opcional: \texttt{torch.compile} & lo normal: \texttt{@nnx.jit}\\
+\bottomrule
+\end{tabular}
+\end{center}
+Las mismas ideas con otros nombres.
+\end{Mision}
+
+\begin{Mision}{A los cuadernos: reconocer dígitos}{50}
+El problema es \textbf{MNIST}: 60\,000 imágenes para entrenar y 10\,000 para probar, de
+$28\times28$ píxeles. Cada imagen se aplana a 784 números, pasa por una capa oculta
+de 128 neuronas con ReLU y produce 10 puntajes; la predicción es el mayor.
+\begin{center}
+\begin{tabular}{@{}p{6.3cm}p{6.3cm}@{}}
+\toprule
+\textbf{\texttt{01-pytorch}} (45 min) & \textbf{\texttt{02-flax}} (45 min)\\
+\midrule
+1. los datos: MNIST & 1. los mismos datos\\
+2. tensores (ejercicio 1) & 2. derivar con \texttt{jax.grad} (ejercicio 1)\\
+3. autograd (ejercicio 2) & 3. el modelo en Flax NNX (ejercicio 2)\\
+4. un modelo: \texttt{nn.Module} (ejercicio 3) & 4. el paso compilado (ejercicio 3)\\
+5. el ciclo de entrenamiento (ejercicio 4) & 5. qué se compila, y cuándo\\
+6. medir en la GPU & 6. medir y comparar con PyTorch\\
+\bottomrule
+\end{tabular}
+\end{center}
+Completa las líneas \texttt{\# TODO}: la celda siguiente dice «correcto» o da una pista.
+Si te sobra tiempo, \texttt{units/03-extra} trae una red convolucional y qué dígitos se confunden.
+\end{Mision}
+
+\begin{Jefe}{Aprendiz de redes}{100}
+\begin{enumerate}
+  \item ¿Qué tres cosas te da un framework que no querrías escribir a mano?
+  \item ¿Cuántos parámetros tiene la red $784\to128\to10$ y de dónde salen?
+  \item ¿Cuáles son los cinco pasos del ciclo de entrenamiento?
+  \item ¿Qué diferencia hay entre cómo PyTorch y JAX obtienen los gradientes?
+  \item ¿Cuándo compensa compilar con \texttt{jit}?
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Aprendiz de Redes}
+\end{Jefe}
+
+% ============================================================
+% PARTE 5: LECCION 01 PYTORCH
+% ============================================================
+\clearpage
+\section{Lección 01: PyTorch, de los tensores a un clasificador}
+
+\emph{Fuente: \texttt{units/01-pytorch} de Josef Ruzicka (45 min). Producto final:
+un clasificador con cerca de 97\,\% de exactitud y una medición guardada en
+\texttt{results/pytorch.jsonl}, que la lección de Flax retoma.}
+
+\begin{Mision}{Los datos y los tensores}{60}
+\textbf{MNIST}: 70\,000 imágenes de dígitos escritos a mano, de $28\times28$
+píxeles en escala de grises (cada píxel va de 0, blanco, a 1, negro), cada una con
+su \textbf{etiqueta}. Se \textbf{aplanan} a 784 números, así que un conjunto de
+imágenes es una tabla: una fila por imagen.
+\begin{itemize}
+  \item \textbf{60\,000 para entrenar} y \textbf{10\,000 para evaluar}. La red nunca ve las de
+        evaluación mientras aprende: miden si aprendió o solo memorizó.
+\end{itemize}
+Un \textbf{tensor} es el arreglo de PyTorch. Se parece al de NumPy con dos diferencias:
+\begin{enumerate}
+  \item \textbf{Puede vivir en la GPU}: \texttt{t.to(device)} lo copia; dos tensores en
+        dispositivos distintos no se pueden combinar.
+  \item \textbf{Puede registrar las operaciones} que se le hacen, para derivarlas después.
+\end{enumerate}
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Para\ldots} & \textbf{Se escribe}\\
+\midrule
+NumPy a tensor & \texttt{torch.from\_numpy(arreglo)}\\
+forma y tipo & \texttt{t.shape}, \texttt{t.dtype}\\
+mover a GPU o CPU & \texttt{t.to(device)}\\
+volver a NumPy & \texttt{t.cpu().numpy()}\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Ejercicio 1}: tomar las 5 primeras imágenes, convertirlas en tensor y moverlas a
+\texttt{device}.
+\end{Mision}
+
+\begin{Mision}{Autograd: PyTorch calcula las derivadas}{80}
+Entrenar es ajustar los \textbf{parámetros} para que la \textbf{pérdida} (grande si se
+equivoca, pequeña si acierta) baje. La derivada de la pérdida respecto de cada
+parámetro (el \textbf{gradiente}) dice cuánto sube la pérdida si el parámetro sube
+un poco; se mueve en la dirección \emph{contraria}:
+\[
+  w\leftarrow w-\mathrm{lr}\cdot\frac{\partial\,\text{pérdida}}{\partial w}
+\]
+El ejemplo de la lección: puntos de la recta $t=3x$ con ruido; el modelo $w\cdot x$
+debe encontrar $w=3$.
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[width=10cm,height=5.4cm,xmin=-0.3,xmax=4.5,ymin=-0.5,ymax=10.5,
+  xlabel={$w$},ylabel={pérdida},grid=both,grid style={RosaPolvo!60},thick,
+  domain=-0.3:4.5,samples=40]
+  \addplot[color=Ciruela] {(x-3)^2};
+  \addplot[mark=*,color=RosaFuerte,dashed,mark size=2pt] coordinates {(0,9)(1.8,1.44)(2.52,0.23)(2.808,0.037)};
+  \node[font=\scriptsize,text=Ciruela,anchor=south west] at (axis cs:0.1,9.1) {$w=0$};
+  \node[font=\scriptsize,text=Ciruela,anchor=south west] at (axis cs:2.9,1.0) {$w\to3$};
+\end{axis}
+\end{tikzpicture}\\[2pt]
+{\scriptsize Esquema del descenso de gradiente con una tasa de aprendizaje de 0.3.}
+\end{center}
+Tres detalles de PyTorch en cada paso:
+\begin{enumerate}
+  \item La actualización va dentro de \texttt{with torch.no\_grad():}: no es parte del
+        modelo y no debe registrarse.
+  \item \texttt{backward()} \textbf{suma} al gradiente que ya había: hay que borrarlo antes
+        del siguiente paso, o se acumulan los de pasos anteriores.
+  \item Se repite muchas veces: pérdida, derivar, dar el paso, borrar el gradiente.
+\end{enumerate}
+\textbf{Ejercicio 2}: completar el ciclo de \texttt{fit}; si está bien, $w$ va de 0 a 3.
+Esto es \emph{todo} el entrenamiento: lo que cambia después es la escala.
+\end{Mision}
+
+\begin{Mision}{Un modelo y el ciclo de entrenamiento}{90}
+Un modelo es una \textbf{clase} que hereda de \texttt{nn.Module}:
+\begin{itemize}
+  \item \texttt{\_\_init\_\_} crea las capas (empieza con \texttt{super().\_\_init\_\_()}); cada capa
+        guardada como atributo queda registrada en \texttt{model.parameters()}.
+  \item \texttt{forward(x)} define el cálculo; no se llama directo, se escribe \texttt{model(x)}.
+  \item \texttt{nn.Linear(entradas, salidas)}: suma ponderada más sesgo.
+\end{itemize}
+Un modelo \textbf{lineal} ya acierta cerca de 92\,\%. Con una \textbf{capa oculta} la red
+combina rasgos (trazos, curvas); entre las capas va una activación no lineal
+(\texttt{torch.relu}), porque dos capas lineales seguidas equivalen a una:
+\begin{center}\ttfamily\small
+784 píxeles $\to$ layer1 $\to$ 128 rasgos $\to$ ReLU $\to$ layer2 $\to$ 10 logits
+\end{center}
+La salida no lleva activación: son los \textbf{logits}. \textbf{Ejercicio 3}: la segunda
+capa y su uso en \texttt{forward}.
+
+\textbf{El ciclo} trabaja por lotes de, por ejemplo, 128 imágenes; una pasada por todos
+los lotes es una época.
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Pieza} & \textbf{Qué hace} & \textbf{Aquí}\\
+\midrule
+\texttt{DataLoader} & reparte en lotes, orden aleatorio por época & \texttt{train\_loader}\\
+función de pérdida & mide el error de un lote & \texttt{nn.CrossEntropyLoss()}\\
+optimizador & guarda los parámetros y da el paso & \texttt{torch.optim.Adam}\\
+\bottomrule
+\end{tabular}
+\end{center}
+Los cinco pasos por lote son los del ejercicio 2: mover el lote, predecir, pérdida,
+borrar gradientes y derivar, actualizar. \textbf{Ejercicio 4}: los pasos 4 y 5 de
+\texttt{train\_epoch}. Adam ajusta el tamaño del paso para cada parámetro y suele aprender
+más rápido que el descenso simple. Para evaluar: \texttt{model.eval()} y \texttt{torch.no\_grad()}.
+\end{Mision}
+
+\begin{Mision}{Medir en la GPU sin engañarse}{80}
+La GPU trabaja en \textbf{diferido}: la llamada retorna cuando el trabajo queda en la
+cola. Sin sincronizar, la medición puede ser \textbf{mil veces menor}: mide el encolado.
+\begin{lstlisting}
+import time
+import torch
+
+Start = time.perf_counter()
+Output = Model(Batch)                  # retorna al encolar
+Queued = time.perf_counter() - Start
+torch.cuda.synchronize()               # espera a la GPU
+Finished = time.perf_counter() - Start
+\end{lstlisting}
+(\texttt{loss.item()} también espera a la GPU.) La \textbf{frontera} de una medición honesta:
+\begin{center}
+\begin{tikzpicture}[Fuera/.style={draw=Ciruela,dashed,rounded corners=4pt,fill=white,minimum width=2.4cm,
+    minimum height=1cm,align=center,font=\scriptsize},
+  Dentro/.style={draw=Ciruela,rounded corners=4pt,fill=RosaFuerte,text=white,minimum width=5.2cm,
+    minimum height=1cm,align=center,font=\scriptsize\bfseries,line width=1pt},
+  Flecha/.style={-{Stealth},line width=1.1pt,RosaChicle}]
+  \node[Fuera] (A) {Cargar\\datos};
+  \node[Fuera,right=0.4cm of A] (B) {Copiar al\\dispositivo};
+  \node[Dentro,right=0.4cm of B] (C) {Una época de \texttt{train\_epoch}\\{\tiny lotes ya en el dispositivo, con \texttt{loss.item()}}};
+  \node[Fuera,right=0.4cm of C] (D) {Evaluar};
+  \draw[Flecha] (A)--(B); \draw[Flecha] (B)--(C); \draw[Flecha] (C)--(D);
+  \node[below=2pt of C,font=\tiny,text=Ciruela] {dentro del reloj};
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+  \item La \textbf{primera época} se mide aparte (incluye inicializaciones); de las siguientes
+        se reporta la \textbf{mediana} y la \textbf{dispersión} (rango intercuartílico, IQR).
+  \item Cada medición se guarda con la máquina y las versiones.
+  \item \textbf{Tamaño de lote}: con lote pequeño, cada paso es tan poco trabajo que domina el
+        costo fijo de lanzarlo y la época es mucho más lenta. Con lote grande la época
+        es más rápida, pero con las mismas épocas puede quedar con menos exactitud:
+        \emph{más rápido por época no es lo mismo que mejor}.
+  \item Opcional: precisión reducida (\texttt{bfloat16} con autocast) y
+        \texttt{torch.compile} (la primera época incluye la compilación).
+\end{itemize}
+\end{Mision}
+
+\begin{Jefe}{Entrenador de dígitos}{100}
+\begin{enumerate}
+  \item ¿Por qué se separan 10\,000 imágenes que la red nunca ve al entrenar?
+  \item ¿Por qué hay que borrar el gradiente antes del siguiente paso en PyTorch?
+  \item ¿Para qué sirve la activación entre las dos capas lineales?
+  \item ¿Qué mide un reloj alrededor de una llamada a la GPU sin sincronizar?
+  \item ¿Qué va fuera del reloj en la medición de una época?
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Entrenador de Dígitos}
+\end{Jefe}
+
+% ============================================================
+% PARTE 6: LECCION 02 FLAX
+% ============================================================
+\clearpage
+\section{Lección 02: Flax, el mismo clasificador sobre JAX}
+
+\emph{Fuente: \texttt{units/02-flax} de Josef Ruzicka (45 min). Se hace en la
+\textbf{misma sesión} que la lección 01: la comparación de tiempos solo vale en la
+misma máquina.}
+
+\begin{Mision}{Derivar con JAX y escribir el modelo en NNX}{80}
+\textbf{JAX} es una biblioteca de arreglos como NumPy que corre en la GPU, deriva y
+compila; \textbf{Flax NNX} es su biblioteca de redes y \textbf{Optax} sus optimizadores.
+\begin{itemize}
+  \item \textbf{Derivadas}: en PyTorch salen de \emph{registrar} lo que pasó; JAX
+        \emph{transforma funciones}. \texttt{jax.grad(loss)} devuelve \emph{otra función} que
+        calcula la derivada. No hay \texttt{.grad} que borrar: el gradiente es un valor.
+  \item \textbf{Aleatoriedad}: no hay semilla global; se crea una \textbf{llave}
+        (\texttt{jax.random.key(0)}) y se pasa explícitamente.
+  \item \textbf{Datos}: \texttt{jnp.asarray} equivale a \texttt{torch.from\_numpy(x).to(device)};
+        las etiquetas pasan a \texttt{int32}.
+  \item \textbf{GPU compartida}: \texttt{XLA\_PYTHON\_CLIENT\_PREALLOCATE=false} evita que JAX
+        reserve el 75\,\% de la memoria al iniciar.
+\end{itemize}
+Un modelo NNX es casi igual al de PyTorch: capas en \texttt{\_\_init\_\_}, cálculo en
+\texttt{\_\_call\_\_}. Cada capa recibe \texttt{rngs=rngs} (con \texttt{nnx.Rngs(0)} el modelo
+empieza siempre igual) y no hay \texttt{.to(device)}: los parámetros se crean en la GPU.
+\textbf{Ejercicios 1 y 2}: el gradiente con \texttt{jax.grad} y la red con capa oculta
+(784 $\to$ 128 $\to$ ReLU $\to$ 10, sin olvidar \texttt{rngs=rngs}).
+\end{Mision}
+
+\begin{Mision}{El paso de entrenamiento compilado}{80}
+Los mismos cinco pasos, escritos de otra forma:
+\begin{enumerate}
+  \item La pérdida es una \textbf{función} del modelo y del lote, con
+        \texttt{optax.softmax\_cross\_entropy\_with\_integer\_labels} (el
+        \texttt{nn.CrossEntropyLoss} de PyTorch).
+  \item \texttt{nnx.value\_and\_grad(loss\_fn)} calcula de una vez la pérdida y los gradientes
+        respecto de los parámetros del primer argumento.
+  \item \texttt{optimizer.update(model, grads)} actualiza (el \texttt{optimizer.step()} de
+        PyTorch). No hay \texttt{zero\_grad}: nada se acumula.
+  \item \texttt{@nnx.jit} \textbf{compila}: la primera vez traza la función y la convierte, con
+        XLA, en un solo programa para la GPU; las llamadas siguientes lo reutilizan.
+\end{enumerate}
+\textbf{Ejercicio 3}: \texttt{value\_and\_grad} y \texttt{optimizer.update} dentro de
+\texttt{train\_step}. La primera época tarda más porque incluye la compilación, y se llega a
+cerca de 97\,\%, como en PyTorch: es el mismo modelo con otra biblioteca.
+\end{Mision}
+
+\begin{Mision}{Qué se compila y cuándo}{70}
+\texttt{@nnx.jit} traza la función \textbf{la primera vez que ve unas formas y unos tipos},
+y después reutiliza el programa. El código de Python que no es cálculo con arreglos
+(un \texttt{print}, un contador) solo corre \emph{durante la traza}.
+\begin{lstlisting}
+@nnx.jit
+def Probe(Value):
+    print("trazando")      # solo corre al trazar
+    return Value * 2
+
+Probe(jnp.ones(3))   # imprime: primera traza
+Probe(jnp.ones(3))   # no imprime: reutiliza el programa
+Probe(jnp.ones(5))   # imprime: forma nueva, recompila
+\end{lstlisting}
+\begin{itemize}
+  \item Cada \textbf{forma nueva} cuesta una compilación. Por eso el ciclo usa
+        \texttt{drop\_last=True}: 60\,000 no es múltiplo de 128 y el último lote, más
+        pequeño, habría compilado otra versión del paso.
+  \item Con formas muy variables (frases de distinta longitud) se \textbf{rellena} hasta un
+        tamaño fijo y se \textbf{enmascara} el relleno.
+  \item En PyTorch no hay este costo, pero lanza cada operación por separado. ¿Cuál conviene?
+        \textbf{Medir.}
+  \item Depurar: un \texttt{print} dentro de \texttt{jit} solo corre al trazar; usa
+        \texttt{jax.debug.print}.
+\end{itemize}
+\end{Mision}
+
+\begin{Mision}{Medir y comparar con PyTorch}{80}
+La \textbf{misma frontera} que en PyTorch: una época sobre lotes ya en el dispositivo, el
+mismo tamaño de lote, y la pérdida convertida a \texttt{float} en cada paso (espera a la
+GPU, como \texttt{loss.item()}). La primera época (compilación) se reporta aparte. La
+comparación lee \texttt{results/pytorch.jsonl} y \emph{comprueba que se midió lo mismo, en la
+misma máquina y el mismo dispositivo} antes de dar una razón.
+
+\textbf{«Flax es $k$ veces más rápido que PyTorch» no es una afirmación válida.}
+Una afirmación válida nombra:
+\begin{itemize}
+  \item la \textbf{máquina y el dispositivo} (por ejemplo, una L40S compartida de Kabré);
+  \item el \textbf{modelo y el tamaño de lote} (784 $\to$ 128 $\to$ 10, lotes de 256);
+  \item \textbf{qué se midió y qué no} (una época con los datos ya en la GPU, sin la carga);
+  \item que la \textbf{primera época se excluye} y se reporta aparte (en JAX, la compilación);
+  \item la \textbf{dispersión}, y que \textbf{ambos llegan a una exactitud parecida}.
+\end{itemize}
+Con un modelo más grande, otro lote u otra GPU el resultado puede cambiar, incluso
+invertirse: esta red es pequeña y buena parte del tiempo es el costo fijo de cada paso.
+\end{Mision}
+
+\begin{Mision}{PyTorch y Flax lado a lado}{50}
+\begin{center}
+\begin{tabular}{@{}p{2.6cm}p{5.6cm}p{5.6cm}@{}}
+\toprule
+ & \textbf{PyTorch} & \textbf{Flax NNX (JAX)}\\
+\midrule
+Ejecución & operación por operación, al momento & el paso se traza una vez y se compila (XLA)\\
+Derivadas & se registran; \texttt{backward()} llena \texttt{.grad} & \texttt{jax.grad} y \texttt{nnx.value\_and\_grad} transforman una función\\
+Gradientes & se acumulan: \texttt{zero\_grad()} & son un valor: nada que borrar\\
+Aleatoriedad & semilla global & explícita (\texttt{rngs}, llaves)\\
+Primera llamada & inicializa la GPU & además \textbf{compila} (segundos)\\
+Formas nuevas & sin costo especial & cada forma nueva recompila\\
+Depurar & \texttt{print} y el depurador de siempre & \texttt{print} en \texttt{jit} solo al trazar\\
+\bottomrule
+\end{tabular}
+\end{center}
+Los dos resolvieron el mismo problema con la misma exactitud. Cuál es más rápido
+\emph{depende} del problema, del tamaño y de la máquina.
+\end{Mision}
+
+\begin{Jefe}{Maestra de la compilación}{100}
+\begin{enumerate}
+  \item ¿Cómo obtiene JAX una derivada, a diferencia de PyTorch?
+  \item ¿Por qué no existe \texttt{zero\_grad} en Flax?
+  \item ¿Cuándo se vuelve a compilar una función con \texttt{@nnx.jit}?
+  \item ¿Por qué el ciclo de entrenamiento usa \texttt{drop\_last=True}?
+  \item Un compañero dice «Flax es 2 veces más rápido». ¿Qué le preguntas?
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Maestra de la Compilación}
+\end{Jefe}
+
+% ============================================================
+% PARTE 7: LECCION 03 EXTRA (CNN)
+% ============================================================
+\clearpage
+\section{Lección 03 (extra): una red convolucional}
+
+\emph{Fuente: \texttt{units/03-extra} de Josef Ruzicka (20 a 30 min, opcional).
+Requiere la lección 01: usa las mismas piezas y agrega la \textbf{convolución}.}
+
+\begin{Mision}{Por qué una convolución}{60}
+La red de la lección 01 aplana cada imagen en 784 números: para ella el píxel 300 y el
+301 son dos números cualesquiera, y tiene que aprender desde cero que un trazo es un
+trazo \emph{en cada posición por separado}.
+
+Una \textbf{convolución} desliza un \textbf{filtro} pequeño (por ejemplo $3\times3$)
+por toda la imagen: en cada posición multiplica el filtro por los 9 píxeles de debajo y
+suma. El resultado es alto donde la imagen \emph{se parece al filtro}.
+\begin{center}
+\begin{tikzpicture}[Pixel/.style={draw=RosaChicle,minimum size=0.42cm,inner sep=0pt,fill=white},
+  Filtro/.style={draw=RosaFuerte,line width=1.6pt,minimum size=1.26cm,inner sep=0pt}]
+  \foreach \X in {0,...,6}{\foreach \Y in {0,...,6}{\node[Pixel] at ({\X*0.42},{-\Y*0.42}) {};}}
+  \node[Filtro] at (1.26,-1.26) {};
+  \node[font=\scriptsize,text=Ciruela] at (1.26,-3.5) {imagen};
+  \draw[-{Stealth},thick,RosaFuerte] (1.95,-1.26) -- (3.7,-1.26);
+  \foreach \X in {0,...,2}{\foreach \Y in {0,...,2}{\node[Pixel,fill=RosaPolvo] at ({4.2+\X*0.42},{-0.42-\Y*0.42}) {};}}
+  \node[font=\scriptsize,text=Ciruela] at (4.62,-2.35) {filtro $3\times3$};
+  \draw[-{Stealth},thick,RosaFuerte] (6.0,-1.26) -- (7.2,-1.26);
+  \foreach \X in {0,...,4}{\foreach \Y in {0,...,4}{\node[Pixel,fill=RosaClaro] at ({7.7+\X*0.42},{-0.2-\Y*0.42}) {};}}
+  \node[Pixel,fill=RosaFuerte] at (8.54,-1.04) {};
+  \node[font=\scriptsize,text=Ciruela] at (8.6,-2.7) {resultado};
+\end{tikzpicture}
+\end{center}
+Un mismo filtro detecta el mismo patrón (un borde, una esquina, un trazo) \textbf{en
+cualquier lugar} y solo tiene 9 números que aprender. Una red convolucional
+\emph{aprende sus propios filtros} con el mismo descenso de gradiente. Tras cada
+convolución suele venir una \textbf{ReLU} y un \textbf{max pooling}
+(\texttt{nn.MaxPool2d(2)}): de cada cuadro de $2\times2$ se queda con el mayor, así que la
+imagen se reduce a la mitad de alto y de ancho y las capas siguientes ven regiones más
+grandes.
+\end{Mision}
+
+\begin{Mision}{Tensores de 4 dimensiones y la red pequeña}{80}
+Las capas convolucionales reciben \textbf{(lote, canales, alto, ancho)}. Una imagen en
+escala de grises tiene 1 canal (a color serían 3). Los datos vienen aplanados,
+(lote, 784), así que hay que devolverles la forma de imagen; el \texttt{-1} en la primera
+dimensión deja que PyTorch calcule el tamaño del lote. \textbf{Ejercicio 1}: \texttt{as\_images}.
+
+La red tiene dos bloques convolucionales y una capa lineal:
+\begin{center}
+\begin{tikzpicture}[Bloque/.style={draw=Ciruela,rounded corners=4pt,fill=RosaClaro,minimum width=2.3cm,
+    minimum height=1cm,align=center,font=\scriptsize\bfseries,line width=0.8pt},
+  Flecha/.style={-{Stealth},line width=1.1pt,RosaFuerte}]
+  \node[Bloque] (A) {Imagen\\{\tiny $1\times28\times28$}};
+  \node[Bloque,fill=RosaPolvo,right=0.9cm of A] (B) {conv1 + ReLU + pool\\{\tiny $16\times14\times14$}};
+  \node[Bloque,fill=RosaPolvo,right=0.9cm of B] (C) {conv2 + ReLU + pool\\{\tiny $32\times7\times7$}};
+  \node[Bloque,right=0.9cm of C] (D) {head (lineal)\\{\tiny 1568 $\to$ 10 logits}};
+  \draw[Flecha] (A)--(B); \draw[Flecha] (B)--(C); \draw[Flecha] (C)--(D);
+\end{tikzpicture}
+\end{center}
+\texttt{nn.Conv2d(entrada, salida, kernel\_size=3, padding=1)} aprende \texttt{salida}
+filtros de $3\times3$ sobre los \texttt{entrada} canales; \texttt{padding=1} agrega un borde
+de ceros para que alto y ancho no cambien (solo el pooling los reduce). Antes de la
+capa lineal se aplana con \texttt{x.flatten(1)}. \textbf{Ejercicio 2}: la segunda capa
+\texttt{Conv2d} (de 16 a 32 canales) y su uso en \texttt{forward}.
+
+\textbf{Parámetros}, contando pesos y sesgos:
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Capa} & \textbf{Cuenta} & \textbf{Parámetros}\\
+\midrule
+conv1 & $16\times3\times3\times1+16$ & 160\\
+conv2 & $32\times3\times3\times16+32$ & 4\,640\\
+head & $1568\times10+10$ & 15\,690\\
+\midrule
+\textbf{Total} & & \textbf{20\,490}\\
+\bottomrule
+\end{tabular}
+\end{center}
+Frente a los 101\,770 de la red de la lección 01 es \textbf{una quinta parte}: los filtros
+se reutilizan en toda la imagen. Pero hace \textbf{más cálculo por imagen}, porque cada
+filtro se aplica en las 784 posiciones.
+\end{Mision}
+
+\begin{Mision}{Entrenarla, compararla y ver sus errores}{80}
+El ciclo de entrenamiento es \textbf{el mismo} de la lección 01; solo cambian el modelo y la
+forma de la entrada. Para comparar con justicia se entrena también la red de la lección 01
+con los mismos datos, el mismo optimizador y las mismas épocas.
+\begin{itemize}
+  \item Con las mismas dos épocas, la red convolucional suele quedar de 2 a 3 puntos por
+        encima (por ejemplo, 95\,\% frente a casi 98\,\%): \textbf{los errores bajan a la
+        mitad} con una quinta parte de los parámetros. Eso aporta saber que los píxeles
+        vecinos están relacionados.
+  \item Cada época de la CNN tarda más: más cálculo por imagen.
+\end{itemize}
+La exactitud es un solo número. Para ver \emph{qué} confunde la red se usa la
+\textbf{matriz de confusión}: fila = dígito verdadero, columna = dígito predicho; los
+aciertos quedan en la diagonal.
+\begin{center}
+\begin{tikzpicture}[Cel/.style={draw=RosaChicle,minimum size=0.42cm,inner sep=0pt}]
+  \foreach \I in {0,...,9}{\foreach \J in {0,...,9}{
+    \ifnum\I=\J
+      \node[Cel,fill=RosaChicle] at ({\J*0.42},{-\I*0.42}) {};
+    \else
+      \node[Cel,fill=white] at ({\J*0.42},{-\I*0.42}) {};
+    \fi
+  }}
+  \node[Cel,fill=RosaFuerte] at ({9*0.42},{-4*0.42}) {};
+  \node[font=\scriptsize,text=Ciruela,anchor=west] at (4.4,-1.68) {casilla (4, 9): cuántos 4 se clasificaron como 9};
+  \node[font=\scriptsize,text=Ciruela,anchor=west] at (4.4,-0.4) {diagonal: aciertos};
+  \node[font=\scriptsize\bfseries,text=Ciruela] at (1.9,0.55) {predicho};
+  \node[font=\scriptsize\bfseries,text=Ciruela,rotate=90] at (-0.7,-1.9) {verdadero};
+\end{tikzpicture}\\[2pt]
+{\scriptsize Esquema: no son datos reales.}
+\end{center}
+\textbf{Ejercicio 3}: para cada imagen, sumar 1 en la fila de su etiqueta y la columna de su
+predicción. Muchos errores son dígitos ambiguos incluso para una persona.
+\end{Mision}
+
+\begin{Mision}{Resumen y para explorar}{40}
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Idea} & \textbf{En PyTorch}\\
+\midrule
+filtro que se desliza por la imagen & \texttt{nn.Conv2d(entrada, salida, kernel\_size=3, padding=1)}\\
+reducir a la mitad & \texttt{nn.MaxPool2d(2)}\\
+imágenes como tensores & (lote, canales, alto, ancho): \texttt{x.reshape(-1, 1, 28, 28)}\\
+pasar a la capa lineal & \texttt{x.flatten(1)}\\
+ver qué se confunde & matriz de confusión: fila = verdadero, columna = predicho\\
+\bottomrule
+\end{tabular}
+\end{center}
+El ciclo de entrenamiento no cambió: lo que cambia de un problema a otro es, sobre todo,
+el modelo. Para explorar: un tercer bloque convolucional, o 32 y 64 filtros en lugar de
+16 y 32 (¿cuánto sube la exactitud y cuánto tarda más cada época?); y medir con
+\texttt{time\_call} una época de cada red (con \texttt{sync=torch.cuda.synchronize} en GPU).
+\end{Mision}
+
+\begin{Jefe}{Cazadora de bordes}{100}
+\begin{enumerate}
+  \item ¿Qué pierde la red de la lección 01 al aplanar la imagen?
+  \item ¿Qué hace un max pooling \texttt{nn.MaxPool2d(2)} con la imagen?
+  \item ¿Qué forma de tensor reciben las capas convolucionales?
+  \item ¿Por qué la CNN tiene menos parámetros pero tarda más por época?
+  \item ¿Dónde se ven los aciertos y dónde los errores en una matriz de confusión?
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Cazadora de Bordes}
+\end{Jefe}
+
+% ============================================================
+% PARTE 8: PRESENTACION DE TODD
+% ============================================================
+\clearpage
+\section{La presentación de Todd: datos tabulares de alto rendimiento}
+
+\emph{Fuente: «Datos Tabulares de Alto Rendimiento: disposición en memoria,
+paralelismo, Apache Arrow y Polars», Luis Carlos N. Todd, CeNAT (39 diapositivas).}
+
+\begin{Mision}{Todo termina como una tabla}{50}
+Los logs, los sensores, los datos de IoT, las transacciones, las simulaciones y las redes
+sociales terminan como una tabla, y hoy millones de filas ya son lo normal.
+\begin{itemize}
+  \item \textbf{CPU} (Intel/AMD): 8 a 24 o más núcleos; el \emph{Hyper-Threading} da 2 hilos por
+        núcleo, pero rinde mucho menos que $2\times$.
+  \item \textbf{Apple serie M}: CPU y GPU en un chip, con memoria unificada.
+  \item \textbf{GPU}: miles de núcleos simples y un ancho de banda de TB/s.
+\end{itemize}
+\textbf{Consecuencia}: mover menos bytes y usar todos los núcleos. Una tabla tiene filas
+(observaciones), columnas (variables de un solo tipo) y un esquema (nombres y tipos).
+El \textbf{EDA} (Tukey, 1977) explora antes de modelar: descubrir estructura, encontrar
+variables importantes, detectar atípicos y verificar supuestos, en un ciclo
+pregunta $\to$ consulta $\to$ nueva pregunta. El patrón es siempre el mismo: pocas
+columnas, todas las filas, reducidas a pocos números.
+\end{Mision}
+
+\begin{Mision}{Disposición en memoria}{70}
+\textbf{Por filas} (CSV, PostgreSQL) o \textbf{por columnas} (Arrow, Polars, Parquet). Para
+promediar una columna, por columnas basta un bloque contiguo; por filas hay saltos.
+La \textbf{jerarquía} explica por qué importa (L1 $\sim$1~ns, L2 $\sim$4~ns, L3 $\sim$10--40~ns,
+RAM $\sim$100~ns, SSD $\sim$10--100~$\mu$s) y se lee en líneas de 64~B.
+\textbf{Ventajas del formato columnar}: leer solo lo necesario (3 de 100 columnas son
+$\sim$3\,\% de los datos), 8 \texttt{int64} útiles por línea de caché, SIMD de 4 a 16 valores
+por instrucción, mejor compresión y paralelismo por trozos de columna. El costo es
+actualizar una fila.
+
+\textbf{Una lista de Python no es un arreglo.} Cada entero es un objeto
+(\texttt{refcnt}, tipo, valor) de unos 36~B dispersos, y la lista guarda punteros; un
+arreglo de Arrow o NumPy guarda 8~B por entero, contiguos.
+
+\textbf{Nulos y strings en Arrow}: los nulos son un \emph{bitmap de validez} (1 bit por
+valor, para cualquier tipo); un string es un buffer de \emph{offsets} y uno de bytes:
+\[
+  \text{string}_i=\text{datos}[\text{offsets}[i]:\text{offsets}[i+1]]
+\]
+\begin{center}
+\begin{tikzpicture}[Cel/.style={draw=Ciruela,minimum height=0.55cm,font=\scriptsize,inner sep=2pt}]
+  \node[anchor=east,font=\scriptsize\bfseries,text=Ciruela] at (-0.2,0.8) {offsets};
+  \foreach \I/\V in {0/0,1/6,2/12,3/16}{\node[Cel,minimum width=0.9cm,fill=RosaPolvo] at ({\I*1.0},0.8) {\V};}
+  \node[anchor=east,font=\scriptsize\bfseries,text=Ciruela] at (-0.2,0) {datos};
+  \node[Cel,minimum width=2.7cm,fill=RosaClaro,anchor=west] at (-0.45,0) {female};
+  \node[Cel,minimum width=2.7cm,fill=RosaClaro,anchor=west] at (2.25,0) {female};
+  \node[Cel,minimum width=2.1cm,fill=RosaClaro,anchor=west] at (4.95,0) {male};
+\end{tikzpicture}
+\end{center}
+\end{Mision}
+
+\begin{Mision}{Paralelización: de Python a kernels compilados}{70}
+Un bucle interpretado revisa tipos por elemento y usa un hilo (GIL). Un
+\textbf{kernel compilado} (\texttt{pc.sum(arr)} en PyArrow, \texttt{df["x"].sum()} en
+Polars) es un bucle en C++ o Rust con SIMD y varios hilos. \textbf{Regla de oro}: evita los
+bucles de Python sobre datos.
+
+\textbf{Tres niveles de paralelismo} (Polars usa los tres):
+\begin{enumerate}
+  \item \textbf{SIMD}: 4 a 8 valores por instrucción.
+  \item \textbf{Hilos}: un trozo de columna por núcleo, y luego se combina.
+  \item \textbf{Consulta}: operaciones independientes a la vez; \texttt{.agg(mean(a), max(b),
+        std(c))} son 3 tareas.
+\end{enumerate}
+\textbf{\texttt{group\_by} paralelo} funciona como la suma en árbol: dividir, mapear y reducir.
+\begin{center}
+\begin{tikzpicture}[Etapa/.style={draw=Ciruela,rounded corners=3pt,minimum height=0.7cm,font=\scriptsize,
+    inner sep=3pt,fill=RosaClaro},Flecha/.style={-{Stealth},RosaFuerte,thick}]
+  \foreach \I in {0,1,2,3}{
+    \node[Etapa] (T\I) at ({\I*2.6},1.6) {trozo \I};
+    \node[Etapa,fill=RosaPolvo] (L\I) at ({\I*2.6},0.4) {hash local T\I};
+    \draw[Flecha] (T\I)--(L\I);
+  }
+  \node[Etapa,fill=RosaFuerte,text=white,minimum width=3.6cm] (R) at (3.9,-1.0) {reducir: unir tablas por grupo};
+  \foreach \I in {0,1,2,3}{\draw[Flecha] (L\I)--(R);}
+  \node[anchor=west,font=\scriptsize,text=Ciruela] at (9.2,1.6) {1. dividir};
+  \node[anchor=west,font=\scriptsize,text=Ciruela] at (9.2,0.4) {2. mapear};
+  \node[anchor=west,font=\scriptsize,text=Ciruela] at (9.2,-1.0) {3. reducir};
+\end{tikzpicture}
+\end{center}
+Sirve con \texttt{sum}, \texttt{count}, \texttt{min}, \texttt{max} y \texttt{mean}.
+
+\textbf{Eager frente a lazy}: eager ejecuta cada línea al instante; lazy arma un plan y
+ejecuta en \texttt{.collect()}. El optimizador filtra mientras lee, lee solo las columnas
+usadas y permite \emph{streaming} para datos mayores que la RAM.
+\end{Mision}
+
+\begin{Mision}{Apache Arrow y PyArrow}{70}
+Arrow es un \textbf{estándar}, no solo una librería: un formato columnar en memoria,
+multilenguaje (C++, Rust, Python, R\ldots) y con \textbf{zero-copy} entre bibliotecas.
+\begin{center}
+\begin{tikzpicture}[Sat/.style={draw=Ciruela,rounded corners=4pt,fill=RosaClaro,minimum width=2.0cm,
+    minimum height=0.7cm,font=\scriptsize\bfseries},Hub/.style={circle,draw=Ciruela,fill=RosaFuerte,text=white,
+    minimum size=1.8cm,font=\bfseries,line width=1pt}]
+  \node[Hub] (A) at (0,0) {Arrow};
+  \foreach \Ang/\Nombre in {90/Polars,30/DuckDB,-30/Spark,-90/pandas,-150/{R},150/{GPU (cuDF)}}{
+    \node[Sat] (S\Ang) at (\Ang:2.7) {\Nombre};
+    \draw[{Stealth}-{Stealth},thick,RosaChicle] (A)--(S\Ang);
+  }
+\end{tikzpicture}
+\end{center}
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & \textbf{Arrow} & \textbf{Parquet}\\
+\midrule
+Dónde vive & RAM & disco\\
+Objetivo & cómputo rápido & almacenamiento compacto\\
+Compresión & opcional & siempre\\
+Acceso aleatorio & $O(1)$ & por bloques\\
+\bottomrule
+\end{tabular}
+\end{center}
+Flujo típico: Parquet/CSV $\to$ Arrow $\to$ Polars/DuckDB $\to$ Parquet. Las
+estructuras de Arrow, de mayor a menor: \textbf{Table} (esquema y columnas),
+\textbf{Schema} (nombres y tipos), \textbf{ChunkedArray} (columna en trozos),
+\textbf{RecordBatch} (lote de filas) y \textbf{Array} (tipo, longitud y buffers de
+validez, offsets y datos).
+\begin{lstlisting}
+import polars as pl
+import pyarrow.csv as pv
+
+ArrowTable = pv.read_csv("data/StudentsPerformance.csv")
+FramePolars = pl.from_arrow(ArrowTable)   # Arrow a Polars sin copiar
+BackToArrow = FramePolars.to_arrow()      # y de vuelta
+\end{lstlisting}
+\end{Mision}
+
+\begin{Mision}{Polars: expresiones y lazy}{70}
+\textbf{¿Por qué no basta con pandas?} Mayormente un solo hilo; eager, sin optimizar la
+consulta; nulos inconsistentes (\texttt{NaN}, \texttt{None}, \texttt{NaT}); y necesita de 5 a 10
+veces la RAM del dataset. La alternativa es Arrow más un motor paralelo compilado
+(Polars, DuckDB). \textbf{Polars en una diapositiva}: Rust y memoria Arrow, multihilo y
+SIMD por defecto, API de expresiones, eager y lazy, y motores streaming y GPU. La idea
+central: \emph{describe qué quieres, no cómo iterar}.
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{pandas} & \textbf{Polars}\\
+\midrule
+\texttt{df[df.x > 5]} & \texttt{df.filter(pl.col("x") > 5)}\\
+\texttt{df["z"] = df.x * 2} & \texttt{df.with\_columns(z=pl.col("x") * 2)}\\
+\texttt{df.groupby("g").x.mean()} & \texttt{df.group\_by("g").agg(pl.col("x").mean())}\\
+\texttt{df.groupby("g").x.transform("mean")} & \texttt{pl.col("x").mean().over("g")}\\
+\bottomrule
+\end{tabular}
+\end{center}
+Con \texttt{scan\_csv} el mismo código se optimiza: \texttt{q.explain()} muestra el plan y
+\texttt{q.collect()} lo ejecuta (también con \texttt{engine} de GPU).
+\par\medskip\textbf{Resumen de la presentación}: (1) EDA es pocas columnas y muchas filas, lo
+que pide formato columnar; (2) datos contiguos dan caché, SIMD y paralelismo;
+(3) evita los bucles de Python; (4) Arrow es la memoria columnar estándar;
+(5) Polars suma expresiones, lazy y multihilo.
+\end{Mision}
+
+\begin{Jefe}{Alquimista de Arrow}{100}
+\begin{enumerate}
+  \item ¿Cómo guarda Arrow los nulos y cómo los strings?
+  \item Nombra los tres niveles de paralelismo que usa Polars.
+  \item ¿En qué se parece \texttt{group\_by} paralelo a la suma en árbol?
+  \item ¿Qué significa zero-copy entre Arrow y Polars?
+  \item Dos razones por las que pandas no basta para datos grandes.
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Alquimista de Arrow}
+\end{Jefe}
+
+% ============================================================
+% PARTE 9: RAPIDS 01
+% ============================================================
+\clearpage
+\section{Rapids 01: ¿cuándo vale la pena la GPU? y CRISP-DM}
+
+\emph{Fuente: \texttt{luis-carlos-n-todd/rapids/01-rapids-crisp-dm.ipynb} (60 min, parte 1
+de 2). Ciencia de datos en la GPU con \textbf{cuDF} (DataFrames al estilo pandas),
+\textbf{cuML} (aprendizaje automático al estilo scikit-learn) y el motor GPU de Polars.
+Idea central: \emph{acelerar no siempre vale la pena}.}
+
+\begin{Mision}{¿Cuándo vale la pena la GPU?}{80}
+Polars ejecuta una consulta \emph{lazy} en una GPU NVIDIA con \texttt{collect(engine=...)};
+por debajo usa cuDF (paquete \texttt{cudf-polars}, de \texttt{pip install polars[gpu]}) y
+devuelve un DataFrame normal en la memoria de la CPU. Es \emph{beta}:
+\begin{center}
+\begin{tabular}{@{}p{6.3cm}p{6.3cm}@{}}
+\toprule
+\textbf{Funciona en la GPU} & \textbf{No funciona en la GPU}\\
+\midrule
+API lazy (\texttt{scan\_*}, \texttt{.lazy()}, \texttt{collect}) y SQL & API eager (\texttt{df.group\_by} sobre un \texttt{DataFrame})\\
+CSV, Parquet, ndjson y DataFrames en memoria & Tipos \texttt{Date}, \texttt{Categorical}, \texttt{Enum}, \texttt{Time}, \texttt{Array}, \texttt{Binary}, \texttt{Object}\\
+Numéricos, booleanos, texto, fechas con hora & Remuestreo de series de tiempo, \emph{folds}, \texttt{map\_elements}\\
+Agregaciones, joins, filtros, nulos, concatenación & Excel y bases de datos\\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{center}
+\begin{tikzpicture}[Paso/.style={diamond,aspect=2.2,draw=Ciruela,fill=RosaClaro,font=\scriptsize,align=center,inner sep=1pt},
+  Fin/.style={draw=Ciruela,rounded corners=4pt,minimum width=2.2cm,minimum height=0.8cm,font=\scriptsize\bfseries,align=center},
+  Flecha/.style={-{Stealth},thick,RosaFuerte}]
+  \node[Paso] (A) {¿Consulta\\lazy?};
+  \node[Paso,right=1.2cm of A] (B) {¿Operaciones y\\tipos soportados?};
+  \node[Paso,right=1.2cm of B] (C) {¿Muchos datos y\\operación pesada?};
+  \node[Fin,fill=RosaFuerte,text=white,right=1.0cm of C] (G) {GPU};
+  \node[Fin,fill=RosaPolvo,below=1.1cm of B] (P) {CPU};
+  \draw[Flecha] (A)--(B) node[midway,above,font=\tiny] {sí};
+  \draw[Flecha] (B)--(C) node[midway,above,font=\tiny] {sí};
+  \draw[Flecha] (C)--(G) node[midway,above,font=\tiny] {sí};
+  \draw[Flecha] (A.south) |- (P.west) node[pos=0.25,left,font=\tiny] {no};
+  \draw[Flecha] (B.south) -- (P.north) node[midway,right,font=\tiny] {no};
+  \draw[Flecha] (C.south) |- (P.east) node[pos=0.25,right,font=\tiny] {no};
+\end{tikzpicture}
+\end{center}
+\textbf{Para recordar}:
+\begin{itemize}
+  \item \textbf{Retorno silencioso a la CPU}: una sola operación no soportada manda
+        \emph{toda} la consulta a la CPU; usa \texttt{raise\_on\_fail=True} o el modo
+        \emph{verbose} para saberlo.
+  \item \textbf{Datos pequeños}: con 1000 filas la GPU no ayuda; el costo fijo es mayor que
+        el trabajo.
+  \item \textbf{Tipo no soportado}: \texttt{pl.Enum} (el orden de la educación de los padres)
+        no corre en la GPU; se deja la columna como texto y se ordena al final, o se
+        reemplaza cada categoría por su posición entera antes de la consulta.
+  \item \textbf{Datos grandes}: con 10 millones de filas y una agregación por dos llaves
+        (1000 escuelas) la GPU es el caso favorable, y más si los datos se quedan en la GPU.
+  \item \textbf{Línea base}: la CPU usa todos los hilos que ve Polars; di siempre contra qué
+        comparas.
+\end{itemize}
+RAPIDS también ofrece modos sin cambiar código: \texttt{cudf.pandas} y
+\texttt{cuml.accel} aceleran código existente de pandas y scikit-learn, con las mismas
+salvedades.
+\end{Mision}
+
+\begin{Mision}{Metodología CRISP-DM}{50}
+\textbf{CRISP-DM} (\emph{Cross-Industry Standard Process for Data Mining}) es el proceso
+más usado en ciencia de datos. Lo desarrolló en 1996 un consorcio europeo (SPSS, NCR,
+DaimlerChrysler) y se publicó en 2000. La sección está adaptada del material de
+\emph{MC-8851 / Optimización y Programación Numérica} (Efren Jimenez Delgado).
+\begin{center}
+\begin{tikzpicture}[Fase/.style={draw=Ciruela,rounded corners=4pt,fill=RosaClaro,minimum width=3.2cm,
+    minimum height=0.9cm,font=\scriptsize\bfseries,align=center},Flecha/.style={-{Stealth},line width=1.1pt,RosaFuerte}]
+  \node[Fase] (A) at (0,0) {1. Business\\Understanding};
+  \node[Fase] (B) at (4.0,0) {2. Data\\Understanding};
+  \node[Fase] (C) at (8.0,0) {3. Data\\Preparation};
+  \node[Fase,fill=RosaPolvo] (D) at (8.0,-2.0) {4. Modeling};
+  \node[Fase,fill=RosaPolvo] (E) at (4.0,-2.0) {5. Evaluation};
+  \node[Fase,fill=RosaFuerte,text=white] (F) at (0,-2.0) {6. Deployment};
+  \draw[Flecha] (A)--(B); \draw[Flecha] (B)--(C); \draw[Flecha] (C)--(D);
+  \draw[Flecha] (D)--(E); \draw[Flecha] (E)--(F);
+  \draw[Flecha,dashed] (E.north) -- ++(0,0.55) -| node[pos=0.2,above,font=\tiny,text=Ciruela] {iterativo: volver atrás} (A.south);
+\end{tikzpicture}
+\end{center}
+Seis fases: entender el problema, entender los datos, prepararlos, modelar, evaluar y
+desplegar, volviendo atrás cuando haga falta.
+\end{Mision}
+
+\begin{Mision}{Ejemplo de referencia: ¿quién necesita apoyo antes del examen?}{100}
+Dataset \emph{Students Performance in Exams}: 1000 estudiantes, 5 atributos categóricos y 3
+puntajes. Cada paso de cuDF (estilo pandas) se muestra junto al de Polars (expresiones).
+\begin{enumerate}
+  \item \textbf{Business}: un colegio quiere tutorías \emph{antes} del examen para quien
+        probablemente no apruebe (\texttt{aprobado}: los tres puntajes $\ge60$; cerca de
+        60\,\% aprueba). El criterio es superar la \textbf{línea base} (predecir siempre la
+        clase más frecuente) y, para dar apoyo, encontrar a quienes \emph{no} aprueban.
+        \textbf{Fuga de información}: los puntajes definen la etiqueta y no se conocen antes
+        del examen; no entran como características.
+  \item \textbf{Data Understanding}: cuDF leyó los puntajes como texto y Polars como enteros
+        (el archivo los escribe entre comillas); con texto no se calcula un promedio, así
+        que se indica el tipo al leer.
+  \item \textbf{Data Preparation}: \emph{one-hot} (una columna 0/1 por categoría, sin inventar
+        orden; 4 atributos pasan a 11 columnas) y \emph{codificación ordinal} para la
+        educación de los padres (1 a 6), después normalizada:
+        \[
+          x'=\frac{x-x_{\min}}{x_{\max}-x_{\min}}\in[0,1]\qquad\text{o}\qquad x''=2x'-1\in[-1,1]
+        \]
+        Cada estudiante es un vector $\mathbf{x}_i\in\mathbb{R}^{12}$; la matriz $X$ es
+        $1000\times12$ y $y$ son las etiquetas. Partición \textbf{80/20 estratificada}
+        (\texttt{stratify=y}) con \texttt{random\_state} fijo.
+  \item \textbf{Modeling}: la línea base no mira $\mathbf{x}$. \textbf{kNN} vota entre los $k$
+        vecinos más cercanos (distancia euclidiana); \texttt{fit} solo guarda los datos y
+        por eso escala bien en GPU. Con vectores one-hot hay muchos empates de
+        distancia. Elegir $k$ mirando la exactitud de \emph{prueba} es optimista: lo
+        correcto es una tercera partición (validación) o validación cruzada.
+        \textbf{Regresión logística}:
+        \[
+          P(y_i=1\mid\mathbf{x}_i)=\sigma(\mathbf{w}\cdot\mathbf{x}_i+b),\qquad
+          \sigma(z)=\frac{1}{1+e^{-z}}
+        \]
+        y predice «aprueba» si la probabilidad es $\ge0.5$ (frontera: un hiperplano).
+\end{enumerate}
+\begin{center}
+\begin{minipage}{0.48\linewidth}\centering
+\begin{tikzpicture}
+\begin{axis}[width=\linewidth,height=4.4cm,xmin=-6,xmax=6,ymin=0,ymax=1,domain=-6:6,samples=50,
+  xlabel={$z$},ylabel={$\sigma(z)$},grid=both,grid style={RosaPolvo!60},thick,
+  title={\scriptsize Sigmoide}]
+  \addplot[color=RosaFuerte] {1/(1+exp(-x))};
+  \addplot[dashed,color=Ciruela] {0.5};
+\end{axis}
+\end{tikzpicture}
+\end{minipage}\hfill
+\begin{minipage}{0.48\linewidth}\centering
+\begin{tikzpicture}[Cel/.style={draw=Ciruela,minimum width=2.2cm,minimum height=0.9cm,font=\scriptsize,align=center}]
+  \node[Cel,fill=RosaPolvo] at (0,0) {VN};
+  \node[Cel,fill=RosaClaro] at (2.2,0) {FP};
+  \node[Cel,fill=RosaClaro] at (0,-0.9) {FN};
+  \node[Cel,fill=RosaPolvo] at (2.2,-0.9) {VP};
+  \node[font=\tiny\bfseries,text=Ciruela] at (0,0.65) {predice 0};
+  \node[font=\tiny\bfseries,text=Ciruela] at (2.2,0.65) {predice 1};
+  \node[font=\tiny\bfseries,text=Ciruela,rotate=90] at (-1.45,0) {real 0};
+  \node[font=\tiny\bfseries,text=Ciruela,rotate=90] at (-1.45,-0.9) {real 1};
+\end{tikzpicture}\\[2pt]
+{\scriptsize Matriz de confusión.}
+\end{minipage}
+\end{center}
+\begin{enumerate}\setcounter{enumi}{4}
+  \item \textbf{Evaluation}: la exactitud esconde \emph{qué} errores se cometen. La
+        \textbf{sensibilidad} (\emph{recall}) de la clase 0, de quienes no aprueban,
+        ¿qué fracción encuentra el modelo?, es \texttt{matriz[0, 0] / matriz[0].sum()}. La
+        exactitud de kNN en GPU puede cambiar entre ejecuciones, aun con el mismo $k$, porque con
+        tantos empates el orden en que la GPU procesa los vecinos decide cuál entra. Mover el
+        umbral (0.6 o 0.7 en vez de 0.5) encuentra a más personas a cambio de más falsas
+        alarmas.
+  \item \textbf{Deployment}: son \emph{asociaciones}, no causas (el almuerzo reducido señala
+        una situación socioeconómica, no causa reprobar), y usar género o grupo étnico para
+        decidir a quién se apoya tiene implicaciones de \textbf{equidad}: hay que medir la
+        sensibilidad por grupo.
+\end{enumerate}
+\textbf{Los nueve TODO} de la parte 1 piden: tipos al leer, variable objetivo, one-hot,
+normalizar la educación, la matriz $X$ y $y$, la partición, kNN, regresión logística y la
+matriz de confusión con la sensibilidad. Una celda \texttt{assert} verifica cada uno.
+\end{Mision}
+
+\begin{Jefe}{Piloto de la GPU tabular}{100}
+\begin{enumerate}
+  \item ¿Qué pasa si una consulta de Polars en GPU usa un tipo no soportado como \texttt{Enum}?
+  \item ¿Con cuántas filas gana la GPU y con cuántas no, según las demostraciones?
+  \item ¿Por qué se usa one-hot y no asignar 0, 1, 2\ldots a cada grupo étnico?
+  \item ¿Por qué elegir $k$ con la exactitud de prueba es optimista?
+  \item ¿Qué mide la sensibilidad de la clase 0 y por qué importa para dar tutorías?
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Piloto de la GPU Tabular}
+\end{Jefe}
+
+% ============================================================
+% PARTE 10: RAPIDS 02
+% ============================================================
+\clearpage
+\section{Rapids 02: riesgo de depresión y una fuga de información}
+
+\emph{Fuente: \texttt{luis-carlos-n-todd/rapids/02-rapids-depresion.ipynb} (50 min, parte 2
+de 2, ejercicio principal). Se repite CRISP-DM con otro dataset y menos guía, con tres
+novedades: columnas numéricas con \textbf{estandarización}, \textbf{Random Forest} y una
+\textbf{fuga de información escondida}.}
+
+\begin{Mision}{Problema, datos y preparación}{70}
+El \emph{Student Depression Detection Dataset} (Kaggle) es una encuesta a
+\textbf{4\,464 estudiantes universitarios de Bangladesh}: 12 atributos y la variable
+\texttt{Depression} (\texttt{Yes}/\texttt{No}); es el mismo del challenge de
+\texttt{polars-pyarrow/03-challenge}. La pregunta: con los datos de una encuesta de
+ingreso, ¿podemos identificar a quienes tienen más probabilidad de presentar depresión
+para ofrecerles apoyo de forma proactiva?
+\begin{itemize}
+  \item \textbf{Numéricas} (\texttt{Age}, \texttt{Current\_semester}, \texttt{CGPA},
+        \texttt{Cost\_without\_study}): entran tal cual al vector.
+  \item \textbf{Categóricas} (las 8 restantes): one-hot, como en la parte 1.
+  \item En Polars, cada tasa por grupo va \textbf{con su tamaño} (\texttt{pl.len()}): un 50\,\%
+        sobre 14 personas no vale lo mismo que sobre 1\,500.
+\end{itemize}
+\textbf{Estandarización}: kNN mide distancias y \texttt{Cost\_without\_study} va de 0 a 32\,000
+mientras \texttt{CGPA} va de 2.25 a 4: sin estandarizar, la distancia es casi solo el gasto.
+\[
+  z=\frac{x-\mu}{\sigma}\qquad(\text{media }0,\ \text{desviación }1)
+\]
+Es pariente de la normalización min-max, pero no acota a un rango y resiste mejor los
+valores extremos. $\mu$ y $\sigma$ se calculan \textbf{solo con el entrenamiento} y se
+aplican igual a la prueba; usar todo $X$ sería una \emph{fuga pequeña}.
+\end{Mision}
+
+\begin{Mision}{Random Forest}{60}
+\begin{itemize}
+  \item Un \textbf{árbol de decisión} clasifica con una cadena de preguntas sí/no sobre una
+        columna a la vez (\guillemotleft{}¿\texttt{CGPA} $<3.1$?\guillemotright) hasta una hoja
+        con la clase.
+  \item Un árbol solo se ajusta demasiado a sus datos. Un \textbf{bosque aleatorio} entrena
+        muchos árboles (\texttt{n\_estimators}), cada uno con una muestra al azar de filas y
+        de columnas, y los pone a \textbf{votar}.
+  \item Como cada pregunta compara una columna con un umbral, \textbf{no necesita
+        estandarizar}. \texttt{max\_depth} limita las preguntas seguidas de cada árbol.
+  \item Cada árbol se construye en paralelo en la GPU.
+\end{itemize}
+\begin{center}
+\begin{tikzpicture}[Arbol/.style={draw=Ciruela,rounded corners=4pt,fill=RosaClaro,minimum width=2.1cm,
+    minimum height=0.8cm,font=\scriptsize\bfseries},Voto/.style={draw=Ciruela,circle,fill=RosaFuerte,text=white,
+    font=\scriptsize\bfseries,minimum size=0.9cm},Flecha/.style={-{Stealth},thick,RosaChicle}]
+  \node[Arbol] (A) at (0,1.2) {árbol 1: sí};
+  \node[Arbol] (B) at (0,0) {árbol 2: no};
+  \node[Arbol] (C) at (0,-1.2) {árbol 3: sí};
+  \node[Voto] (V) at (3.6,0) {sí};
+  \foreach \N in {A,B,C}{\draw[Flecha] (\N)--(V);}
+  \node[font=\scriptsize,text=Ciruela,anchor=west] at (4.3,0) {voto de la mayoría};
+\end{tikzpicture}
+\end{center}
+\end{Mision}
+
+\begin{Mision}{La fuga de información en \texttt{Health\_condition}}{100}
+Una exactitud cercana al 100\,\% para predecir depresión con una encuesta de ingreso es
+\emph{demasiado buena para ser verdad}. Con los modelos de arriba se llega a 97--99\,\% de
+exactitud; sin la fuga apenas superan la línea base de 73\,\%.
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[ybar,width=11cm,height=5.2cm,ymin=0,ymax=105,symbolic x coords={base,con,sin},xtick=data,
+  xticklabels={Línea base,Con la fuga,Sin la fuga},bar width=26pt,enlarge x limits=0.3,
+  ylabel={Exactitud (\%)},point meta=explicit symbolic,nodes near coords,
+  every node near coord/.append style={font=\scriptsize,text=Ciruela},axis lines*=left,ymajorgrids,
+  grid style={RosaPolvo}]
+  \addplot[fill=RosaChicle,draw=Ciruela] coordinates {(base,73) [73] (con,98) [97--99] (sin,75) [apenas sobre 73]};
+\end{axis}
+\end{tikzpicture}\\[2pt]
+{\scriptsize Esquema con los rangos de la lección: la barra «sin la fuga» solo indica que queda cerca de la base.}
+\end{center}
+\textbf{La fuga}: todo estudiante con \texttt{Health\_condition} \emph{Critical} tiene depresión
+(100\,\%) y ninguno con \emph{Good} la tiene (0\,\%). Ningún atributo real separa así una
+condición como la depresión; lo probable es que el «estado de salud» autodeclarado incluya
+la salud mental, o que se registrara junto con el diagnóstico. Es una \emph{consecuencia}
+de la depresión, no un dato previo: el modelo aprende a leer la respuesta, no a
+anticiparla. \textbf{Hay que quitarla y reentrenar}.
+
+\textbf{Métricas} para comparar los modelos sin la fuga:
+\begin{itemize}
+  \item \textbf{Exactitud}: fracción de aciertos.
+  \item \textbf{Sensibilidad} (\emph{recall}) de la clase «depresión»: de quienes la presentan,
+        ¿qué fracción encuentra el modelo?
+  \item \textbf{Precisión}: de quienes el modelo marca, ¿qué fracción la presenta de verdad?
+  \item \textbf{AUC}: probabilidad de que el modelo dé más puntaje a una persona con
+        depresión que a una sin ella, ambas al azar. 0.5 es adivinar y 1 es perfecto; no
+        depende del umbral.
+\end{itemize}
+Bajar el umbral a 0.4 o 0.3 encuentra a más personas, con más falsas alarmas. \textbf{¿Y la
+GPU?} El mismo Random Forest con scikit-learn en los 4 núcleos de la sesión, con 3\,500
+filas de entrenamiento: recuerda la sección 1 de la parte 1.
+\begin{Pista}
+\texttt{03-challenge} de \texttt{polars-pyarrow} pide descubrir justamente la variable que
+separa la depresión «casi perfecto». Si el challenge se hace después de esta lección, la
+parte 2 le revela la respuesta.
+\end{Pista}
+\end{Mision}
+
+\begin{Mision}{Cuidados y cierre de la sesión}{50}
+\begin{itemize}
+  \item \textbf{No es un diagnóstico}: a lo sumo invita a un tamizaje; un falso negativo deja
+        sin apoyo a alguien que lo necesita y un falso positivo puede estigmatizar.
+  \item \textbf{Equidad y privacidad}: usa género, región y nivel socioeconómico; hay que
+        medir la sensibilidad por grupo, y los datos de salud mental exigen consentimiento
+        y confidencialidad.
+  \item \textbf{Calidad de datos}: una columna que separa perfecto la etiqueta pone en duda
+        cómo se construyó todo el dataset. CRISP-DM es iterativo: a veces la fase 5 manda
+        volver a la fase 2, o conseguir mejores datos.
+\end{itemize}
+\textbf{Tres ideas de cierre}: (1) la GPU paga con datos grandes y operaciones paralelas, no
+con miles de filas; (2) cuDF y cuML usan la misma API que pandas y scikit-learn, así que el
+método es el mismo en CPU y GPU; (3) lo que más cambia el resultado no es el hardware sino
+las decisiones de las fases 1 a 3: qué se pregunta, con qué columnas y cómo se evalúa.
+
+\textbf{Los siete TODO} de la parte 2: columnas numéricas y categóricas, la estandarización
+sin fuga, Random Forest, quitar la fuga de información y reentrenar, y las métricas.
+\end{Mision}
+
+\begin{Jefe}{Detective de fugas}{100}
+\begin{enumerate}
+  \item ¿Por qué un 98\,\% de exactitud en esta encuesta debe hacerte desconfiar?
+  \item ¿Con qué datos se calculan $\mu$ y $\sigma$ al estandarizar y por qué?
+  \item ¿Por qué un Random Forest no necesita estandarizar?
+  \item ¿Qué mide el AUC y por qué no depende del umbral?
+  \item Nombra dos cuidados antes de usar este modelo en una universidad.
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Detective de Fugas}
+\end{Jefe}
+
+% ============================================================
+% CIERRE
+% ============================================================
+\section*{Hoja de logros y soluciones}
+\addcontentsline{toc}{section}{Hoja de logros y soluciones}
+
+\begin{center}
+\begin{tikzpicture}
+  \node[draw=Ciruela,fill=RosaClaro,rounded corners=8pt,inner sep=10pt,align=center,
+        text width=9cm,line width=1pt] {%
+    {\Large\bfseries\color{Ciruela} Experiencia del día 2}\\[4pt]
+    {\fontsize{28}{32}\selectfont\bfseries\color{RosaFuerte}\theXpTotal~XP}\\[4pt]
+    \Insignia{Domador de la GPU}\;\Insignia{Maestra de JAX}\\[4pt]
+    \Insignia{Aprendiz de Redes}\;\Insignia{Entrenador de Dígitos}\\[4pt]
+    \Insignia{Maestra de la Compilación}\;\Insignia{Cazadora de Bordes}\\[4pt]
+    \Insignia{Alquimista de Arrow}\;\Insignia{Piloto de la GPU Tabular}\;\Insignia{Detective de Fugas}};
+\end{tikzpicture}
+\end{center}
+
+\begin{tcolorbox}[colback=RosaClaro,colframe=RosaProfundo,breakable]
+\textbf{Guardián de la GPU.}
+(1) Porque domina el costo fijo de lanzar un kernel, no el trabajo.
+(2) El bus PCIe ($\sim$10~GB/s); mantener los datos en la GPU y moverlos una vez de entrada y una de salida.
+(3) $5\times32+3=163$.
+(4) 43 veces en la L40S y 2 veces en la V100.
+(5) Cerca de $2\times$, porque mueve la mitad de los bytes.
+
+\medskip\textbf{Maestra de JAX.}
+(1) Los arreglos son inmutables; se usa \texttt{.at[...].set(...)}, que devuelve un arreglo nuevo.
+(2) Una forma, un dtype o un argumento estático nuevos.
+(3) Porque el trabajo es asíncrono: sin esperar solo mides el encolado.
+(4) Rinde con problemas pequeños que no llenan la GPU; puede ser más lento cuando cada problema ya la llena.
+(5) Porque XLA puede reordenar o fusionar operaciones, y el redondeo difiere entre backends.
+
+\medskip\textbf{Aprendiz de redes.}
+(1) Tensores, derivadas automáticas y piezas listas (capas, pérdidas y optimizadores).
+(2) 101\,770: $784\times128+128\times10$ pesos, más 128 y 10 sesgos.
+(3) Mover datos, predecir, calcular la pérdida, calcular gradientes y actualizar con el optimizador.
+(4) PyTorch registra lo que pasó y deriva hacia atrás con \texttt{loss.backward()}; JAX transforma la función que se va a calcular (\texttt{grad}, \texttt{value\_and\_grad}).
+(5) Cuando se hacen muchas llamadas con la misma forma y tipo: la compilación se paga una vez y ahorra en cada llamada siguiente.
+
+\medskip\textbf{Entrenador de dígitos.}
+(1) Para medir si la red aprendió o solo memorizó.
+(2) Porque \texttt{backward()} suma al gradiente que ya había y se acumularían los de pasos anteriores.
+(3) Sin ella, dos capas lineales seguidas equivalen a una sola.
+(4) Solo el tiempo de encolar el trabajo, que puede ser mil veces menor que el real.
+(5) Cargar los datos, copiarlos al dispositivo y evaluar; la primera época se mide aparte.
+
+\medskip\textbf{Maestra de la compilación.}
+(1) Transforma funciones: \texttt{jax.grad(loss)} devuelve otra función que calcula la derivada.
+(2) Porque el gradiente es un valor, no se acumula en ningún lado.
+(3) Con una forma, un tipo o un argumento estático nuevos.
+(4) Porque 60\,000 no es múltiplo de 128 y el último lote, más pequeño, compilaría otra versión del paso.
+(5) Qué máquina y dispositivo, qué modelo y lote, qué se midió, si se excluyó la primera época y la dispersión, y si la exactitud es parecida.
+
+\medskip\textbf{Cazadora de bordes.}
+(1) La vecindad: no sabe que los píxeles contiguos están relacionados y debe aprender cada posición por separado.
+(2) De cada cuadro de $2\times2$ se queda con el mayor: la imagen se reduce a la mitad de alto y de ancho.
+(3) (lote, canales, alto, ancho); en escala de grises, 1 canal.
+(4) Los filtros se reutilizan en toda la imagen (menos parámetros), pero cada filtro se aplica en las 784 posiciones (más cálculo).
+(5) Los aciertos están en la diagonal; los errores, fuera de ella (la casilla fila 4, columna 9 cuenta los 4 clasificados como 9).
+
+\medskip\textbf{Alquimista de Arrow.}
+(1) Los nulos, con un bitmap de validez de 1 bit por valor; los strings, con un buffer de offsets y otro de bytes.
+(2) SIMD, hilos (un trozo de columna por núcleo) y consulta (operaciones independientes a la vez).
+(3) Se divide en trozos, cada uno con su tabla hash local, y luego se reducen: funciona con sum, count, min, max y mean.
+(4) Que Polars lee los mismos buffers de Arrow sin duplicarlos.
+(5) Es mayormente de un solo hilo y eager sin optimizar la consulta; además necesita de 5 a 10 veces la RAM del dataset y trata los nulos de forma inconsistente.
+
+\medskip\textbf{Piloto de la GPU tabular.}
+(1) Toda la consulta vuelve a la CPU sin avisar, salvo que uses \texttt{raise\_on\_fail=True}.
+(2) Con 1000 filas no gana por el costo fijo; con 10 millones de filas y una agregación por grupos, sí.
+(3) Porque un número por categoría inventa un orden y unas distancias que no existen.
+(4) Porque se usan los datos de prueba para decidir; lo correcto es validación o validación cruzada.
+(5) De quienes no aprueban, qué fracción encuentra el modelo; el objetivo es dar apoyo a quien lo necesita.
+
+\medskip\textbf{Detective de fugas.}
+(1) Porque sin la columna \texttt{Health\_condition} los modelos apenas superan la línea base de 73\,\%: la exactitud venía de una fuga.
+(2) Solo con el entrenamiento, para no filtrar información de la prueba.
+(3) Porque cada pregunta compara una columna con un umbral, así que la escala no importa.
+(4) La probabilidad de que el modelo dé más puntaje a una persona con depresión que a una sin ella; se calcula con los puntajes, no con un corte.
+(5) No es un diagnóstico; equidad y privacidad (medir la sensibilidad por grupo, consentimiento y confidencialidad); calidad de datos.
+\end{tcolorbox}
+
+\end{document}

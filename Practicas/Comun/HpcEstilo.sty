@@ -1,0 +1,123 @@
+% Estilo compartido rosado y gamificado para los documentos de HPC
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{HpcEstilo}[2026/12/08 Estilo rosado gamificado]
+
+\RequirePackage[utf8]{inputenc}
+\RequirePackage[T1]{fontenc}
+\RequirePackage{lmodern}
+\RequirePackage[spanish,es-noquoting]{babel}
+\RequirePackage[margin=2.2cm]{geometry}
+\RequirePackage{xcolor}
+\RequirePackage{tikz}
+\RequirePackage[most]{tcolorbox}
+\RequirePackage{listings}
+\RequirePackage{booktabs}
+\RequirePackage{enumitem}
+\RequirePackage{pifont}
+\RequirePackage{amsmath}
+\RequirePackage{amssymb}
+\RequirePackage{fancyhdr}
+\RequirePackage{titlesec}
+\RequirePackage[hidelinks]{hyperref}
+\RequirePackage{pgfplots}
+\pgfplotsset{compat=1.16}
+
+\usetikzlibrary{positioning,shapes.geometric,arrows.meta}
+
+% ---------- Paleta rosada ----------
+\definecolor{RosaClaro}{HTML}{FFF0F5}
+\definecolor{RosaPolvo}{HTML}{F8BBD0}
+\definecolor{RosaChicle}{HTML}{FF80AB}
+\definecolor{RosaFuerte}{HTML}{E91E63}
+\definecolor{RosaProfundo}{HTML}{C2185B}
+\definecolor{Ciruela}{HTML}{880E4F}
+\definecolor{Carbon}{HTML}{3B2030}
+
+\AtBeginDocument{\color{Carbon}\pagecolor{white}}
+
+% ---------- Contador global de experiencia ----------
+\newcounter{XpTotal}
+\newcommand{\GanarXp}[1]{\addtocounter{XpTotal}{#1}}
+
+\newcommand{\EtiquetaXp}[1]{%
+  \tikz[baseline=(N.base)]\node[fill=RosaFuerte,text=white,rounded corners=3pt,
+  inner sep=2.5pt,font=\scriptsize\bfseries](N){+#1~XP};}
+
+\newcommand{\Insignia}[1]{%
+  \tikz[baseline=(N.base)]\node[draw=Ciruela,fill=RosaPolvo,text=Ciruela,
+  rounded corners=7pt,inner sep=3.5pt,font=\small\bfseries](N){\ding{72}~#1};}
+
+% ---------- Entornos de juego ----------
+% Mision: contenido principal de una leccion. Parametros: titulo y XP
+\newenvironment{Mision}[2]{%
+  \GanarXp{#2}%
+  \begin{tcolorbox}[enhanced,breakable,colback=RosaClaro,colframe=RosaProfundo,
+    boxrule=0.9pt,arc=4pt,left=8pt,right=8pt,top=6pt,bottom=6pt,
+    title={\ding{70}~Misión: #1\hfill\EtiquetaXp{#2}},
+    fonttitle=\bfseries,coltitle=white,
+    drop fuzzy shadow=RosaPolvo]%
+}{\end{tcolorbox}\vspace{4pt}}
+
+% Pista: dato clave o truco
+\newenvironment{Pista}{%
+  \begin{tcolorbox}[enhanced,breakable,colback=white,colframe=RosaChicle,
+    boxrule=0.6pt,arc=3pt,left=6pt,right=6pt,top=3pt,bottom=3pt,
+    borderline west={3pt}{0pt}{RosaFuerte},
+    title={\ding{228}~Pista},fonttitle=\bfseries\small,coltitle=Ciruela,
+    colbacktitle=RosaPolvo]%
+}{\end{tcolorbox}}
+
+% Jefe: cuestionario al final de cada mundo. Parametros: titulo y XP
+\newenvironment{Jefe}[2]{%
+  \GanarXp{#2}%
+  \begin{tcolorbox}[enhanced,breakable,colback=Ciruela!6,colframe=Ciruela,
+    boxrule=1.2pt,arc=6pt,left=8pt,right=8pt,
+    title={\ding{169}~Jefe de mundo: #1\hfill\EtiquetaXp{#2}},
+    fonttitle=\bfseries,coltitle=white]%
+}{\end{tcolorbox}\vspace{4pt}}
+
+% ---------- Codigo ----------
+\lstdefinestyle{CodigoRosa}{
+  language=Python,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{RosaProfundo}\bfseries,
+  commentstyle=\color{Ciruela}\itshape,
+  stringstyle=\color{RosaFuerte},
+  backgroundcolor=\color{white},
+  frame=single,
+  rulecolor=\color{RosaChicle},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  extendedchars=true,
+  literate={á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1
+           {Á}{{\'A}}1 {É}{{\'E}}1 {Í}{{\'I}}1 {Ó}{{\'O}}1 {Ú}{{\'U}}1
+           {ñ}{{\~n}}1 {Ñ}{{\~N}}1 {ü}{{\"u}}1 {¿}{{?`}}1 {¡}{{!`}}1
+}
+\lstset{style=CodigoRosa}
+
+% ---------- Formato de secciones y listas ----------
+\titleformat{\section}[block]
+  {\color{RosaProfundo}\Large\bfseries}
+  {\thesection}{0.6em}{}
+  [{\color{RosaChicle}\titlerule[1.2pt]}]
+\titleformat{\subsection}[block]
+  {\color{Ciruela}\large\bfseries}{\thesubsection}{0.5em}{}
+
+\setlist[itemize]{label=\textcolor{RosaFuerte}{\ding{117}},leftmargin=1.4em,itemsep=2pt,topsep=3pt}
+\setlist[enumerate]{label=\textcolor{RosaFuerte}{\bfseries\arabic*.},leftmargin=1.6em,itemsep=2pt,topsep=3pt}
+
+\setlength{\headheight}{22pt}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.6pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{RosaChicle}\leaders\hrule height \headrulewidth\hfill}}
+\fancyhead[L]{\color{RosaProfundo}\small\bfseries HPC Quest}
+% Texto del encabezado derecho; cada documento puede redefinirlo
+\newcommand{\HpcEncabezado}{Datos tabulares y cómputo paralelo}
+\fancyhead[R]{\color{Ciruela}\small\HpcEncabezado}
+\fancyfoot[C]{\color{RosaProfundo}\thepage}
+
