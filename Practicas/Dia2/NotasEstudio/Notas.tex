@@ -6,7 +6,7 @@
 
 \usepackage{../../Comun/HpcEstilo}
 
-\renewcommand{\HpcEncabezado}{Día 2 · GPU y JAX}
+\renewcommand{\HpcEncabezado}{Día 2 · GPU, JAX y PyTorch/Flax}
 
 \begin{document}
 
@@ -25,7 +25,7 @@
 \begin{center}
   {\fontsize{38}{42}\selectfont\bfseries\color{Ciruela} Notas de estudio}\\[10pt]
   {\Large\color{RosaProfundo}\bfseries Día 2 · GPU y JAX}\\[1.4cm]
-  \Insignia{Presentación de GPU}\quad\Insignia{Lección 03}\quad\Insignia{Lección 04}
+  \Insignia{Presentación de GPU}\quad\Insignia{Lección 03}\quad\Insignia{Lección 04}\quad\Insignia{PyTorch y Flax}
 \end{center}
 \vspace{3.2cm}
 \begin{tcolorbox}[colback=RosaClaro,colframe=RosaProfundo,arc=6pt,boxrule=1pt]
@@ -34,6 +34,7 @@
   \item La presentación \emph{GPU concepts} de Christian Asch (15 cuadros).
   \item Lección 03: cómo ejecuta trabajo una GPU y cuánto cuesta llevarle los datos.
   \item Lección 04: JAX con arreglos, \texttt{jit} y \texttt{vmap}.
+  \item La presentación \emph{PyTorch y Flax} de Josef Ruzicka (17 diapositivas).
 \end{itemize}
 \end{tcolorbox}
 \vfill
@@ -277,8 +278,8 @@ términos) muestra la razón entre float32 y float64 directamente.
   \item ¿Cuántas veces es más lento float64 en la L40S y en la V100?
   \item Un kernel limitado por memoria pasa de float64 a float32: ¿qué ganancia máxima esperas?
 \end{enumerate}
+\par\smallskip\hfill\Insignia{Domador de la GPU}
 \end{Jefe}
-\begin{center}\Insignia{Domador de la GPU}\end{center}
 
 % ============================================================
 % PARTE 3: LECCION 04 JAX
@@ -408,8 +409,240 @@ hilos de CPU y que la primera llamada (compilación) se excluye y se reporta apa
   \item ¿Cuándo conviene \texttt{vmap} y cuándo puede salir más lento?
   \item ¿Por qué se compara con tolerancia y no con igualdad exacta?
 \end{enumerate}
+\par\smallskip\hfill\Insignia{Maestra de JAX}
 \end{Jefe}
-\begin{center}\Insignia{Maestra de JAX}\end{center}
+
+% ============================================================
+% PARTE 4: PRESENTACION PYTORCH Y FLAX
+% ============================================================
+\clearpage
+\section{La presentación: PyTorch y Flax}
+
+\emph{Fuente: «PyTorch y Flax. Una introducción breve a los frameworks de
+aprendizaje profundo», Josef Ruzicka, Escuela de HPC de Costa Rica 2026
+(17 diapositivas).}
+
+\begin{Mision}{¿Qué es un framework de aprendizaje profundo?}{50}
+Es lo que no quieres escribir a mano. Sin framework tendrías que escribir los
+kernels de GPU, derivar a mano cada capa y volver a derivar cada vez que
+cambia el modelo.
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Pieza} & \textbf{Qué da} & \textbf{PyTorch / JAX}\\
+\midrule
+Tensores & arreglos como los de NumPy, que pueden vivir en la GPU & \texttt{torch.Tensor} / \texttt{jax.Array}\\
+Derivadas automáticas & la derivada exacta de cualquier cálculo con esos arreglos & \texttt{loss.backward()} / \texttt{jax.grad(f)}\\
+Piezas listas & capas, funciones de pérdida y optimizadores & \texttt{torch.nn}, \texttt{torch.optim} / \texttt{flax.nnx}, \texttt{optax}\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Un framework = NumPy en la GPU + derivadas automáticas + piezas listas.}
+Los más usados:
+\begin{itemize}
+  \item \textbf{PyTorch} (Meta, 2016): se escribe como Python normal y cada línea se ejecuta
+        al momento. El más usado en investigación y en muchos modelos grandes.
+  \item \textbf{JAX + Flax} (Google, 2018): JAX es NumPy que se puede derivar
+        (\texttt{grad}) y compilar (\texttt{jit}); Flax es la biblioteca de redes sobre JAX.
+  \item \textbf{TensorFlow / Keras} (Google, 2015): muy presente en la industria y en
+        dispositivos móviles; Keras es una interfaz de alto nivel.
+\end{itemize}
+Las ideas son las mismas en todos: lo que se aprende en uno sirve en los demás.
+\end{Mision}
+
+\begin{Mision}{Redes neuronales, en breve}{70}
+\textbf{Una neurona}: multiplicar, sumar y doblar.
+\[
+  y=\operatorname{ReLU}(w_1x_1+w_2x_2+w_3x_3+b),\qquad \operatorname{ReLU}(z)=\max(0,z)
+\]
+Los pesos $w_i$ y el sesgo $b$ son los \textbf{parámetros}: lo que la red aprende.
+Sin la activación, apilar capas sería lo mismo que tener una sola.
+
+\textbf{Una red totalmente conectada} (cada neurona ve todas las salidas de la
+capa anterior), la del problema de dígitos:
+\begin{center}
+\begin{tikzpicture}[Neurona/.style={circle,draw=Ciruela,fill=RosaClaro,minimum size=0.42cm,inner sep=0pt},
+  Salida/.style={Neurona,fill=RosaFuerte},Lin/.style={RosaChicle!70,line width=0.3pt}]
+  \foreach \I in {0,1,2,3}{\node[Neurona] (E\I) at (0,{-\I*0.75}) {};}
+  \foreach \J in {0,1,2,3}{\node[Neurona,fill=RosaPolvo] (O\J) at (3.6,{-\J*0.75}) {};}
+  \foreach \K in {0,1,2}{\node[Salida] (S\K) at (7.2,{-0.375-\K*0.75}) {};}
+  \foreach \I in {0,1,2,3}{\foreach \J in {0,1,2,3}{\draw[Lin] (E\I)--(O\J);}}
+  \foreach \J in {0,1,2,3}{\foreach \K in {0,1,2}{\draw[Lin] (O\J)--(S\K);}}
+  \node[font=\Large,text=RosaProfundo] at (0,-3.3) {\vdots};
+  \node[font=\Large,text=RosaProfundo] at (3.6,-3.3) {\vdots};
+  \node[font=\Large,text=RosaProfundo] at (7.2,-2.75) {\vdots};
+  \node[font=\scriptsize\bfseries,text=Ciruela] at (0,0.6) {784 píxeles};
+  \node[font=\scriptsize\bfseries,text=Ciruela] at (3.6,0.6) {128 neuronas + ReLU};
+  \node[font=\scriptsize\bfseries,text=Ciruela] at (7.2,0.6) {10 puntajes};
+\end{tikzpicture}
+\end{center}
+\[
+  h=\operatorname{ReLU}(W_1x+b_1),\qquad \text{puntajes}=W_2h+b_2
+\]
+La predicción es el dígito con el puntaje más alto. Los parámetros son
+$784\times128+128\times10$ pesos más los sesgos ($128+10$): \textbf{101\,770}.
+Una capa entera es una multiplicación de matrices, justo lo que una GPU hace rápido.
+\end{Mision}
+
+\begin{Mision}{Aprender es ajustar los pesos}{60}
+\begin{enumerate}
+  \item La \textbf{pérdida} mide cuánto se equivoca la red en un lote de ejemplos (para
+        clasificar: la entropía cruzada).
+  \item El \textbf{gradiente} $\partial L/\partial w$ dice hacia dónde crece la pérdida
+        para cada peso. El framework lo calcula: es el \emph{autograd}.
+  \item Un paso en dirección contraria: $w\leftarrow w-\eta\,\dfrac{\partial L}{\partial w}$,
+        con $\eta$ la \textbf{tasa de aprendizaje} (el tamaño del paso).
+\end{enumerate}
+Repetir con muchos lotes es \textbf{entrenar}; una pasada por todos los datos es una
+\textbf{época}. El ciclo, igual en PyTorch y en Flax:
+\begin{center}
+\begin{tikzpicture}[Etapa/.style={draw=Ciruela,rounded corners=4pt,fill=RosaClaro,minimum width=2.5cm,
+    minimum height=1.05cm,align=center,font=\scriptsize\bfseries,line width=0.8pt},
+  Flecha/.style={-{Stealth},line width=1.2pt,RosaFuerte}]
+  \node[Etapa] (A) {1. Mover datos\\{\tiny lote al dispositivo}};
+  \node[Etapa,right=0.5cm of A] (B) {2. Predecir\\{\tiny logits = modelo(x)}};
+  \node[Etapa,right=0.5cm of B] (C) {3. Pérdida\\{\tiny loss(logits, y)}};
+  \node[Etapa,fill=RosaFuerte,text=white,right=0.5cm of C] (D) {4. Gradientes\\{\tiny autograd}};
+  \node[Etapa,right=0.5cm of D] (E) {5. Actualizar\\{\tiny el optimizador}};
+  \foreach \P/\Q in {A/B,B/C,C/D,D/E}{\draw[Flecha] (\P)--(\Q);}
+  \draw[Flecha,dashed] (E.south) -- ++(0,-0.6) -| node[pos=0.25,below,font=\tiny,text=Ciruela]
+    {siguiente lote} (A.south);
+\end{tikzpicture}
+\end{center}
+Cambia cómo se piden los gradientes (paso 4) y si el paso se ejecuta línea por
+línea o como un programa compilado.
+\end{Mision}
+
+\begin{Mision}{El mismo modelo en las dos bibliotecas}{80}
+Casi línea por línea igual: una clase con sus capas y su cálculo.
+\begin{lstlisting}
+# PyTorch
+class MLP(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.LayerOne = nn.Linear(784, 128)
+        self.LayerTwo = nn.Linear(128, 10)
+
+    def forward(self, Input):
+        Hidden = torch.relu(self.LayerOne(Input))
+        return self.LayerTwo(Hidden)
+
+Model = MLP().to(Device)   # el dispositivo se elige a mano
+\end{lstlisting}
+\begin{lstlisting}
+# Flax NNX
+class MLP(nnx.Module):
+    def __init__(self, *, rngs):
+        self.LayerOne = nnx.Linear(784, 128, rngs=rngs)
+        self.LayerTwo = nnx.Linear(128, 10, rngs=rngs)
+
+    def __call__(self, Input):
+        Hidden = nnx.relu(self.LayerOne(Input))
+        return self.LayerTwo(Hidden)
+
+Model = MLP(rngs=nnx.Rngs(0))   # la aleatoriedad es explícita
+\end{lstlisting}
+\textbf{El paso de entrenamiento} es donde difieren: PyTorch \emph{registra lo que
+pasó} y deriva hacia atrás; JAX \emph{transforma lo que se va a calcular}.
+\begin{lstlisting}
+# PyTorch: derivar hacia atrás, línea por línea
+Logits = Model(Batch)
+Loss = LossFunction(Logits, Labels)
+Optimizer.zero_grad()
+Loss.backward()      # llena p.grad
+Optimizer.step()
+\end{lstlisting}
+\begin{lstlisting}
+# Flax: transformar una función y compilar
+def LossFunction(Model, Batch, Labels):
+    return CrossEntropy(Model(Batch), Labels)
+
+@nnx.jit             # compila el paso entero
+def TrainStep(Model, Optimizer, Batch, Labels):
+    GradFunction = nnx.value_and_grad(LossFunction)
+    Loss, Grads = GradFunction(Model, Batch, Labels)
+    Optimizer.update(Model, Grads)
+    return Loss
+\end{lstlisting}
+\end{Mision}
+
+\begin{Mision}{Ejecución inmediata frente a compilada}{60}
+\begin{center}
+\begin{tikzpicture}[x=0.52cm]
+  \node[anchor=east,font=\scriptsize\bfseries,text=Ciruela,align=right] at (-0.3,1.0) {PyTorch\\{\tiny inmediata}};
+  \foreach \I in {0,...,13}{
+    \fill[RosaChicle,rounded corners=1pt] ({\I*1.4},0.75) rectangle ({\I*1.4+0.9},1.25);
+  }
+  \node[anchor=east,font=\scriptsize\bfseries,text=Ciruela,align=right] at (-0.3,-0.4) {JAX + jit\\{\tiny compilada}};
+  \fill[Ciruela,rounded corners=1pt] (0,-0.65) rectangle (5.5,-0.15);
+  \node[font=\tiny,text=white] at (2.75,-0.4) {1.ª llamada: trazar y compilar (XLA)};
+  \foreach \I in {0,...,5}{
+    \fill[RosaFuerte,rounded corners=1pt] ({6.2+\I*2.2},-0.65) rectangle ({6.2+\I*2.2+1.5},-0.15);
+  }
+  \draw[-{Stealth},thick,Carbon] (0,-1.15) -- (19.6,-1.15) node[right,font=\tiny] {tiempo};
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+  \item \textbf{PyTorch}: un lanzamiento por operación (matmul, relu, matmul, pérdida,
+        \emph{backward}), decidido línea por línea.
+  \item \textbf{JAX con \texttt{jit}}: la primera llamada traza y compila; luego es un
+        solo programa por llamada. Se paga una vez por forma y tipo.
+\end{itemize}
+Compilar cuesta al principio y ahorra en cada llamada siguiente: ¿cuál gana? Los
+cuadernos lo \emph{miden}.
+\end{Mision}
+
+\begin{Mision}{Mapa PyTorch $\leftrightarrow$ Flax NNX}{50}
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & \textbf{PyTorch} & \textbf{Flax NNX}\\
+\midrule
+Un modelo & \texttt{nn.Module}, método \texttt{forward} & \texttt{nnx.Module}, método \texttt{\_\_call\_\_}\\
+Una capa & \texttt{nn.Linear(784, 128)} & \texttt{nnx.Linear(784, 128, rngs=rngs)}\\
+Aleatoriedad & semilla global & explícita: \texttt{rngs=nnx.Rngs(0)}\\
+Dispositivo & \texttt{.to(device)}, a mano & automático (la GPU, si hay una)\\
+Gradientes & \texttt{loss.backward()} (se acumulan) & \texttt{nnx.value\_and\_grad(loss\_fn)}\\
+Optimizador & \texttt{torch.optim.Adam(params)} & \texttt{nnx.Optimizer(model, optax.adam(lr), \ldots)}\\
+Compilar & opcional: \texttt{torch.compile} & lo normal: \texttt{@nnx.jit}\\
+\bottomrule
+\end{tabular}
+\end{center}
+Las mismas ideas con otros nombres.
+\end{Mision}
+
+\begin{Mision}{A los cuadernos: reconocer dígitos}{50}
+El problema es \textbf{MNIST}: 60\,000 imágenes para entrenar y 10\,000 para probar, de
+$28\times28$ píxeles. Cada imagen se aplana a 784 números, pasa por una capa oculta
+de 128 neuronas con ReLU y produce 10 puntajes; la predicción es el mayor.
+\begin{center}
+\begin{tabular}{@{}p{6.3cm}p{6.3cm}@{}}
+\toprule
+\textbf{\texttt{01-pytorch}} (45 min) & \textbf{\texttt{02-flax}} (45 min)\\
+\midrule
+1. los datos: MNIST & 1. los mismos datos\\
+2. tensores (ejercicio 1) & 2. derivar con \texttt{jax.grad} (ejercicio 1)\\
+3. autograd (ejercicio 2) & 3. el modelo en Flax NNX (ejercicio 2)\\
+4. un modelo: \texttt{nn.Module} (ejercicio 3) & 4. el paso compilado (ejercicio 3)\\
+5. el ciclo de entrenamiento (ejercicio 4) & 5. qué se compila, y cuándo\\
+6. medir en la GPU & 6. medir y comparar con PyTorch\\
+\bottomrule
+\end{tabular}
+\end{center}
+Completa las líneas \texttt{\# TODO}: la celda siguiente dice «correcto» o da una pista.
+Si te sobra tiempo, \texttt{units/03-extra} trae una red convolucional y qué dígitos se confunden.
+\end{Mision}
+
+\begin{Jefe}{Aprendiz de redes}{100}
+\begin{enumerate}
+  \item ¿Qué tres cosas te da un framework que no querrías escribir a mano?
+  \item ¿Cuántos parámetros tiene la red $784\to128\to10$ y de dónde salen?
+  \item ¿Cuáles son los cinco pasos del ciclo de entrenamiento?
+  \item ¿Qué diferencia hay entre cómo PyTorch y JAX obtienen los gradientes?
+  \item ¿Cuándo compensa compilar con \texttt{jit}?
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Aprendiz de Redes}
+\end{Jefe}
 
 % ============================================================
 % CIERRE
@@ -423,7 +656,8 @@ hilos de CPU y que la primera llamada (compilación) se excluye y se reporta apa
         text width=9cm,line width=1pt] {%
     {\Large\bfseries\color{Ciruela} Experiencia del día 2}\\[4pt]
     {\fontsize{28}{32}\selectfont\bfseries\color{RosaFuerte}\theXpTotal~XP}\\[4pt]
-    \Insignia{Domador de la GPU}\;\Insignia{Maestra de JAX}};
+    \Insignia{Domador de la GPU}\;\Insignia{Maestra de JAX}\\[4pt]
+    \Insignia{Aprendiz de Redes}};
 \end{tikzpicture}
 \end{center}
 
@@ -441,6 +675,13 @@ hilos de CPU y que la primera llamada (compilación) se excluye y se reporta apa
 (3) Porque el trabajo es asíncrono: sin esperar solo mides el encolado.
 (4) Rinde con problemas pequeños que no llenan la GPU; puede ser más lento cuando cada problema ya la llena.
 (5) Porque XLA puede reordenar o fusionar operaciones, y el redondeo difiere entre backends.
+
+\medskip\textbf{Aprendiz de redes.}
+(1) Tensores, derivadas automáticas y piezas listas (capas, pérdidas y optimizadores).
+(2) 101\,770: $784\times128+128\times10$ pesos, más 128 y 10 sesgos.
+(3) Mover datos, predecir, calcular la pérdida, calcular gradientes y actualizar con el optimizador.
+(4) PyTorch registra lo que pasó y deriva hacia atrás con \texttt{loss.backward()}; JAX transforma la función que se va a calcular (\texttt{grad}, \texttt{value\_and\_grad}).
+(5) Cuando se hacen muchas llamadas con la misma forma y tipo: la compilación se paga una vez y ahorra en cada llamada siguiente.
 \end{tcolorbox}
 
 \end{document}
