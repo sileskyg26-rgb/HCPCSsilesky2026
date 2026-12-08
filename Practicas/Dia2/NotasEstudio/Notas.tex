@@ -1,0 +1,446 @@
+% ============================================================
+% Notas de estudio, dia 2: conceptos de GPU (presentacion y leccion 03)
+% y JAX (leccion 04). Compilar con: pdflatex Notas.tex (dos pasadas)
+% ============================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{../../Comun/HpcEstilo}
+
+\renewcommand{\HpcEncabezado}{Día 2 · GPU y JAX}
+
+\begin{document}
+
+% ============================================================
+% PORTADA
+% ============================================================
+\begin{titlepage}
+\begin{tikzpicture}[remember picture,overlay]
+  \fill[RosaPolvo] (current page.north west) rectangle ([yshift=-9cm]current page.north east);
+  \fill[RosaChicle!60] ([yshift=-9cm]current page.north west) rectangle ([yshift=-9.4cm]current page.north east);
+  \foreach \X/\Y/\R in {3/-2.2/0.6,16/-1.6/0.8,18.5/-6.5/0.5,5/-7.2/0.9,11/-7.6/0.4}{
+    \fill[white,opacity=0.35] ([xshift=\X cm,yshift=\Y cm]current page.north west) circle (\R);
+  }
+\end{tikzpicture}
+\vspace*{2.2cm}
+\begin{center}
+  {\fontsize{38}{42}\selectfont\bfseries\color{Ciruela} Notas de estudio}\\[10pt]
+  {\Large\color{RosaProfundo}\bfseries Día 2 · GPU y JAX}\\[1.4cm]
+  \Insignia{Presentación de GPU}\quad\Insignia{Lección 03}\quad\Insignia{Lección 04}
+\end{center}
+\vspace{3.2cm}
+\begin{tcolorbox}[colback=RosaClaro,colframe=RosaProfundo,arc=6pt,boxrule=1pt]
+\textbf{Qué cubren estas notas}
+\begin{itemize}
+  \item La presentación \emph{GPU concepts} de Christian Asch (15 cuadros).
+  \item Lección 03: cómo ejecuta trabajo una GPU y cuánto cuesta llevarle los datos.
+  \item Lección 04: JAX con arreglos, \texttt{jit} y \texttt{vmap}.
+\end{itemize}
+\end{tcolorbox}
+\vfill
+\begin{center}\color{RosaProfundo}\small Costa Rica High Performance Computing School · 2026\end{center}
+\end{titlepage}
+
+\tableofcontents
+\clearpage
+
+% ============================================================
+% PARTE 1: PRESENTACION
+% ============================================================
+\section{La presentación: cómo piensa una GPU}
+
+\begin{Mision}{Dos diseños para dos metas}{40}
+\begin{itemize}
+  \item \textbf{CPU}: pocos núcleos rápidos y flexibles, con caché grande, control y
+        predicción. Meta: \emph{terminar una tarea rápido}.
+  \item \textbf{GPU}: miles de núcleos simples con cachés pequeñas. Meta:
+        \emph{terminar muchas tareas idénticas por segundo}.
+\end{itemize}
+Cada núcleo de GPU es mucho más lento que uno de CPU: la GPU gana por
+cantidad. En Kabré (medido con las lecciones del curso):
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[ybar,ymode=log,ymin=1,ymax=80000,width=12cm,height=5.6cm,
+  symbolic x coords={cpu,gpu},xtick=data,xticklabels={Nodo CPU \texttt{kura},GPU L40S},
+  bar width=26pt,enlarge x limits=0.5,ylabel={Escala log},
+  point meta=explicit symbolic,nodes near coords,
+  every node near coord/.append style={font=\scriptsize,text=Ciruela},
+  axis lines*=left,ymajorgrids,grid style={RosaPolvo}]
+  \addplot[fill=RosaChicle,draw=Ciruela] coordinates {(cpu,20) [20 núcleos] (gpu,18176) [18\,176 núcleos]};
+\end{axis}
+\end{tikzpicture}
+\end{center}
+Memoria: 65~GB/s en el nodo \texttt{kura} frente a 638~GB/s en la L40S.
+\end{Mision}
+
+\begin{Mision}{La GPU es un invitado: la CPU manda}{50}
+La \textbf{CPU} (\emph{host}) ejecuta Python y decide qué lanzar. La
+\textbf{GPU} (\emph{dispositivo}) ejecuta \emph{kernels} sobre datos que ya
+tiene en su propia memoria. Las memorias están separadas, así que los datos
+se copian por el bus \textbf{PCIe}, el enlace más lento del sistema.
+
+\begin{center}
+\begin{tikzpicture}[Bloque/.style={draw=Ciruela,rounded corners=5pt,minimum width=3.6cm,minimum height=1.5cm,
+    align=center,font=\footnotesize\bfseries,line width=0.9pt}]
+  \node[Bloque,fill=RosaClaro] (H) {Host\\{\scriptsize CPU y memoria del host}};
+  \node[Bloque,fill=RosaPolvo,right=4.2cm of H] (D) {Dispositivo\\{\scriptsize GPU y memoria de GPU}};
+  \draw[{Stealth}-{Stealth},line width=2pt,RosaFuerte] (H)--(D)
+    node[midway,above,font=\scriptsize,text=Ciruela] {PCIe $\sim$10~GB/s};
+  \node[below=3pt of D,font=\scriptsize,text=Ciruela] {copia interna: 638~GB/s};
+\end{tikzpicture}
+\end{center}
+Medido en un nodo L40S de Kabré: copia host a dispositivo (memoria paginable)
+9.9~GB/s y copia dispositivo a dispositivo 638~GB/s.
+
+\textbf{La vida de un cómputo en GPU}: crear datos $\to$ copiar al
+dispositivo $\to$ lanzar $\to$ corre el kernel $\to$ copiar de vuelta.
+El lanzamiento \emph{retorna de inmediato}, así que hay que esperar a la
+GPU antes de leer el reloj.
+\end{Mision}
+
+\begin{Mision}{¿Cuándo vale la pena el viaje?}{50}
+Todo lanzamiento tiene un costo fijo. Con arreglos pequeños gana la CPU;
+con arreglos grandes gana la GPU, y hay un tamaño de equilibrio.
+
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[width=11cm,height=5.8cm,xmode=log,ymode=log,xmin=1e3,xmax=1e8,ymin=1,ymax=1e5,
+  xlabel={Elementos del arreglo},ylabel={Tiempo por operación (esquema)},
+  grid=both,grid style={RosaPolvo!60},thick,domain=1e3:1e8,samples=50,
+  legend pos=north west,legend style={font=\scriptsize,fill=RosaClaro,draw=RosaChicle}]
+  \addplot[color=RosaChicle] {0.002*x};
+  \addlegendentry{CPU}
+  \addplot[color=Ciruela] {40+0.0002*x};
+  \addlegendentry{GPU (costo fijo + pendiente baja)}
+\end{axis}
+\end{tikzpicture}\\[2pt]
+{\scriptsize Esquema de la presentación: no son mediciones.}
+\end{center}
+\end{Mision}
+
+\begin{Mision}{Kernels, hilos, bloques y warps}{70}
+Un \textbf{kernel} es una función pequeña, escrita para \emph{un} elemento,
+que ejecutan muchos hilos a la vez. No hay bucle: lo reemplazan los hilos.
+Cada hilo calcula su propio índice:
+\begin{center}
+\fbox{\(\text{elemento}=\text{índice de bloque}\times\text{tamaño de bloque}+\text{índice de hilo}\)}
+\end{center}
+\begin{center}
+\begin{tikzpicture}[Hilo/.style={draw=Ciruela,minimum width=0.62cm,minimum height=0.55cm,font=\scriptsize,fill=RosaClaro},
+  Esta/.style={Hilo,fill=RosaFuerte,text=white,font=\scriptsize\bfseries}]
+  \foreach \B in {0,1,2}{
+    \node[font=\scriptsize\bfseries,text=Ciruela,anchor=east] at ({\B*3.1+0.05},0.9) {bloque \B};
+    \foreach \H in {0,1,2,3}{
+      \pgfmathtruncatemacro{\E}{\B*4+\H}
+      \ifnum\E=9
+        \node[Esta] at ({\B*3.1+\H*0.66+0.1},0) {\E};
+      \else
+        \node[Hilo] at ({\B*3.1+\H*0.66+0.1},0) {\E};
+      \fi
+    }
+  }
+\end{tikzpicture}\\[2pt]
+{\scriptsize Ejemplo: bloque 2, hilo 1, tamaño de bloque 4 $\Rightarrow$ elemento 9.}
+\end{center}
+\begin{itemize}
+  \item \textbf{Malla (\emph{grid})}: todos los hilos de un lanzamiento; se agrupan en \textbf{bloques}.
+  \item \textbf{SM} (multiprocesador de flujo): todos los hilos de un bloque corren en el
+        mismo SM y comparten su memoria rápida. V100: 80 SM; L40S: 142 SM.
+  \item \textbf{Warp}: 32 hilos que avanzan juntos con una sola instrucción a la vez. Si un
+        \texttt{if} hace que unos hilos tomen una rama y otros otra, \emph{se pagan las dos ramas}.
+  \item \textbf{Coalescencia}: que el hilo $i$ lea el elemento $i$ permite un solo bloque de
+        lectura. Si lee el elemento $8i$, son ocho lecturas separadas, casi todas de
+        bytes que nadie pidió. Mismo kernel, misma aritmética: la correspondencia
+        hilo-elemento fija la velocidad.
+\end{itemize}
+\end{Mision}
+
+\begin{Mision}{Precisión y pila de software}{40}
+\textbf{float32 o float64} depende de la tarjeta, medido con un kernel de mucha aritmética:
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[ybar,ymode=log,ymin=0.01,ymax=3,width=11cm,height=5cm,
+  symbolic x coords={v100,l40s},xtick=data,xticklabels={Tesla V100,L40S},bar width=24pt,
+  enlarge x limits=0.5,ylabel={Tasa de float64 respecto a float32},
+  point meta=explicit symbolic,nodes near coords,
+  every node near coord/.append style={font=\scriptsize,text=Ciruela},
+  axis lines*=left,ymajorgrids,grid style={RosaPolvo}]
+  \addplot[fill=RosaFuerte,draw=Ciruela] coordinates {(v100,0.5) [2$\times$ más lento] (l40s,0.023) [43$\times$ más lento]};
+\end{axis}
+\end{tikzpicture}
+\end{center}
+\textbf{Pila}: CuPy (arreglos al estilo NumPy), Numba-CUDA (kernels en Python), JAX y
+PyTorch (arreglos con gradientes), RAPIDS cuDF (tablas), y debajo las bibliotecas
+CUDA (cuBLAS, cuFFT, cuSPARSE), el controlador y la GPU. La IA corre en GPU porque
+una capa de red neuronal es un producto de matrices: millones de multiplicaciones
+y sumas independientes.
+\end{Mision}
+
+\begin{Mision}{¿Es mi problema un problema de GPU?}{40}
+\begin{center}
+\begin{tabular}{@{}p{6.2cm}p{6.2cm}@{}}
+\toprule
+\textbf{Buen ajuste} & \textbf{Mal ajuste}\\
+\midrule
+Arreglos grandes con la misma operación en todas partes & Arreglos pequeños: domina el costo de lanzar\\
+Muchos pasos con los datos \emph{quietos} en la GPU & Datos que van y vuelven en cada paso\\
+Acceso a memoria regular y predecible & Lógica con muchas ramas o estrictamente secuencial\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Las dos GPU de Kabré} (una por nodo, compartida entre los trabajos del nodo):
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & \textbf{NVIDIA L40S (2023)} & \textbf{Tesla V100 (2017)}\\
+\midrule
+Memoria & 46~GB & 32~GB\\
+SM y núcleos & 142 SM, 18\,176 núcleos & 80 SM, 5\,120 núcleos\\
+float64 & 43$\times$ más lento & 2$\times$ más lento\\
+Partición & \texttt{nukwa-l40s} (7 nodos) & \texttt{nukwa-v100} (4 nodos)\\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{Mision}
+
+% ============================================================
+% PARTE 2: LECCION 03
+% ============================================================
+\clearpage
+\section{Lección 03: GPU y el costo de los datos}
+
+\begin{Mision}{Muchos trabajadores lentos, lanzados desde la CPU}{50}
+CuPy replica la API de NumPy; cada operación lanza uno o más kernels. Al
+comparar \texttt{a *= 2} en NumPy y en CuPy con tamaños crecientes:
+\begin{itemize}
+  \item Para arreglos pequeños el tiempo de GPU es \textbf{plano}, hasta cerca de
+        $10^5$--$10^6$ elementos: es el costo fijo de lanzar un kernel.
+  \item Más allá ambos crecen con $n$. La ventaja de la GPU es aproximadamente la
+        razón entre los \textbf{anchos de banda} de las dos memorias, porque
+        \texttt{a *= 2} hace una multiplicación por cada 16 bytes movidos.
+  \item La ventaja es mayor mientras el arreglo todavía cabe en la caché L2 de la GPU.
+\end{itemize}
+\textbf{Cómo medir bien}: el tiempo de GPU se toma con \emph{eventos de CUDA} en el
+propio dispositivo (\texttt{gpu.time\_device}); medir desde la CPU incluiría
+esperas que no son del kernel.
+\end{Mision}
+
+\begin{Mision}{La memoria del dispositivo y el costo de llegar a ella}{60}
+La memoria de la GPU es rápida (cientos de GB/s) pero separada. Las
+transferencias suelen ser de \textbf{uno a dos órdenes de magnitud} más lentas
+que la memoria del dispositivo. Consecuencias:
+\begin{itemize}
+  \item Mantén los datos en la GPU a lo largo de muchas operaciones: una vez de
+        entrada y una vez de salida.
+  \item Una aceleración reportada solo para el kernel no dice nada del programa
+        completo si este mueve datos en cada llamada.
+  \item Los arreglos del host del curso son memoria \emph{paginable} ordinaria;
+        la memoria fijada transfiere más rápido pero es un recurso escaso.
+\end{itemize}
+\begin{lstlisting}
+import numpy as np
+import cupy as cp
+
+HostData = np.ones(2**26)        # 512 MiB de float64
+DeviceData = cp.empty(2**26)
+DeviceData.set(HostData)         # host -> dispositivo (PCIe)
+HostData[:] = DeviceData.get()   # dispositivo -> host (PCIe)
+\end{lstlisting}
+\textbf{La línea base importa.} Para una malla de $4096\times4096$, contra NumPy
+en un núcleo la GPU gana desde el primer paso; contra Numba paralelo en todos
+los núcleos, las transferencias tardan varios pasos en recuperarse. Una
+afirmación debe decir cuál comparación se hizo. El ejercicio
+\texttt{offload.py} pide calcular este punto de equilibrio.
+\end{Mision}
+
+\begin{Pista}
+En la GPU de Kabré el trabajo cae en un nodo \emph{compartido}: la memoria que ves
+ocupada (\texttt{cp.cuda.runtime.memGetInfo()}) la usan todos los procesos del nodo.
+\end{Pista}
+
+\begin{Mision}{La precisión también es una decisión de hardware}{40}
+Un kernel con muchas operaciones por byte (un polinomio por Horner con 512
+términos) muestra la razón entre float32 y float64 directamente.
+\begin{itemize}
+  \item Kernel \textbf{limitado por memoria} (como el paso de calor): en float32 mueve la
+        mitad de los bytes, así que gana como máximo cerca de $2\times$.
+  \item Kernel \textbf{limitado por cómputo}: puede ganar la razón completa de la tarjeta.
+  \item Si float32 es \emph{suficientemente exacto} se responde contra una referencia:
+        la tolerancia de calor es $2\times10^{-4}$ en float32 y $10^{-11}$ en float64.
+\end{itemize}
+\end{Mision}
+
+\begin{Jefe}{Guardián de la GPU}{100}
+\begin{enumerate}
+  \item ¿Por qué el tiempo de GPU es plano con arreglos pequeños?
+  \item ¿Cuál es el enlace más lento entre host y dispositivo, y qué regla de diseño implica?
+  \item ¿Qué elemento procesa el hilo 3 del bloque 5 con tamaño de bloque 32?
+  \item ¿Cuántas veces es más lento float64 en la L40S y en la V100?
+  \item Un kernel limitado por memoria pasa de float64 a float32: ¿qué ganancia máxima esperas?
+\end{enumerate}
+\end{Jefe}
+\begin{center}\Insignia{Domador de la GPU}\end{center}
+
+% ============================================================
+% PARTE 3: LECCION 04 JAX
+% ============================================================
+\clearpage
+\section{Lección 04: JAX, \texttt{jit} y \texttt{vmap}}
+
+\begin{Mision}{Arreglos inmutables y float64}{50}
+\texttt{jax.numpy} sigue la API de NumPy y sus arreglos viven en el dispositivo
+por defecto (la GPU, si hay una). Son \textbf{inmutables}: no se asigna sobre
+ellos, se crea un arreglo nuevo con \texttt{.at[...].set(...)}.
+\begin{lstlisting}
+import jax
+
+# float64 viene desactivado: activarlo antes de crear arreglos
+jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp
+
+Grid = jnp.zeros((4, 4))
+# Inmutable: devuelve un arreglo nuevo, no modifica Grid
+NewGrid = Grid.at[1:-1, 1:-1].set(1.0)
+\end{lstlisting}
+\textbf{GPU compartida}: fija \texttt{XLA\_PYTHON\_CLIENT\_PREALLOCATE=false}. Por
+defecto JAX reserva el 75\,\% de la memoria de la GPU al iniciar, la necesite o no,
+y deja sin memoria a quienes comparten el nodo.
+\end{Mision}
+
+\begin{Mision}{\texttt{jit}: trazar, compilar y reutilizar}{80}
+\texttt{jax.jit} compila con el compilador XLA. La \textbf{primera llamada} con una
+forma y un dtype dados \emph{traza} la función (la ejecuta con valores abstractos
+para registrar las operaciones) y la compila. Las siguientes con las mismas
+formas reutilizan el código.
+
+\begin{center}
+\begin{tikzpicture}[Etapa/.style={draw=Ciruela,rounded corners=4pt,fill=RosaClaro,minimum width=2.6cm,
+    minimum height=0.95cm,align=center,font=\scriptsize\bfseries,line width=0.8pt},
+  Flecha/.style={-{Stealth},line width=1.2pt,RosaFuerte}]
+  \node[Etapa] (A) {Llamada\\{\tiny forma y dtype}};
+  \node[Etapa,right=0.9cm of A] (B) {Trazado\\{\tiny valores abstractos}};
+  \node[Etapa,fill=RosaFuerte,text=white,right=0.9cm of B] (C) {Compilación\\{\tiny XLA}};
+  \node[Etapa,right=0.9cm of C] (D) {Código en caché\\{\tiny llamadas rápidas}};
+  \draw[Flecha] (A)--(B); \draw[Flecha] (B)--(C); \draw[Flecha] (C)--(D);
+  \draw[Flecha,dashed] (D.south) -- ++(0,-0.7) -| node[pos=0.25,below,font=\tiny,text=Ciruela]
+    {forma, dtype o argumento estático nuevos: recompila} (A.south);
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+  \item El flujo de control de Python que depende de los \emph{valores} de un arreglo
+        no se puede trazar.
+  \item Los ciclos de longitud conocida usan \texttt{jax.lax.fori\_loop}.
+  \item La longitud del ciclo (\texttt{steps}) como \textbf{argumento estático} es parte
+        del programa compilado: un valor nuevo compila otra vez (en la lección,
+        \texttt{steps=200} dos veces: la segunda es rápida).
+  \item Ejercicio 1: \texttt{run} con \texttt{fori\_loop}, \texttt{jax.jit} y \texttt{steps}
+        estático.
+\end{itemize}
+\end{Mision}
+
+\begin{Mision}{Trabajo asíncrono: mide con \texttt{block\_until\_ready}}{50}
+JAX despacha el trabajo de forma \textbf{asíncrona}, igual que CuPy: la llamada
+retorna en cuanto el trabajo queda en cola. Sin esperar, los tiempos no significan nada.
+\begin{lstlisting}
+import time
+
+Function = jax.jit(lambda Matrix: Matrix @ Matrix)
+Data = jnp.ones((4096, 4096))
+Function(Data).block_until_ready()   # compilar fuera de la medición
+Start = time.perf_counter()
+Result = Function(Data)
+Queued = time.perf_counter() - Start        # solo encolar
+Result.block_until_ready()
+Finished = time.perf_counter() - Start      # resultado listo
+\end{lstlisting}
+\begin{center}
+\begin{tikzpicture}
+  \fill[RosaChicle] (0,0) rectangle (0.5,0.5);
+  \fill[RosaFuerte] (0.5,0) rectangle (8,0.5);
+  \draw[-{Stealth},thick,Ciruela] (0.25,0.75) -- (0.25,0.55);
+  \node[font=\scriptsize,text=Ciruela,anchor=south] at (0.25,0.78) {retorna ($\sim$ms)};
+  \draw[-{Stealth},thick,Ciruela] (8,0.75) -- (8,0.55);
+  \node[font=\scriptsize,text=Ciruela,anchor=south] at (8,0.78) {resultado listo};
+  \node[font=\scriptsize,anchor=west] at (0,-0.4) {Encolar vs.\ terminar: mide el segundo tiempo.};
+\end{tikzpicture}
+\end{center}
+\end{Mision}
+
+\begin{Mision}{\texttt{vmap}: lotes sin escribir ciclos}{60}
+Un estudio de parámetros ejecuta el mismo modelo con muchas entradas.
+\texttt{jax.vmap} convierte una función de una entrada en una función de un lote, y
+XLA compila el lote como \emph{un solo cómputo} en lugar de muchos lanzamientos.
+\begin{lstlisting}
+import jax
+import jax.numpy as jnp
+
+# in_axes: None = no se agrupa; 0 = se agrupa por la primera dimensión
+ScaleBatch = jax.vmap(lambda Value, Factor: Value * Factor, in_axes=(None, 0))
+Factors = jnp.linspace(0.05, 0.25, 5)
+Output = ScaleBatch(jnp.ones(3), Factors)   # forma (5, 3)
+\end{lstlisting}
+\textbf{Cuándo rinde}: cuando cada problema es demasiado pequeño para ocupar la
+GPU (una malla de $32\times32$ da trabajo para unos pocos miles de hilos por
+paso); el lote llena el dispositivo. Si cada problema ya llena la GPU, el lote
+gana poco y hasta puede ser más lento. \textbf{Mide antes de suponer.}
+Ejercicio 2: \texttt{run\_many} con \texttt{vmap} sobre \texttt{r}.
+\end{Mision}
+
+\begin{Mision}{Una comparación CPU/GPU validada}{50}
+La misma función compilada corre en cualquier dispositivo que JAX conozca. Receta:
+\begin{enumerate}
+  \item Coloca la entrada en CPU y en GPU con \texttt{jax.device\_put}.
+  \item Verifica que las respuestas coinciden entre sí \emph{y} con la solución exacta.
+  \item Compara tiempos con la mediana, la compilación aparte y
+        \texttt{block\_until\_ready}.
+  \item Compara con \textbf{tolerancia}: XLA puede reordenar o fusionar operaciones de
+        punto flotante distinto en cada backend, así que no esperes coincidencia bit a bit.
+\end{enumerate}
+\textbf{Una afirmación válida nombra}: ambos dispositivos, la malla, el dtype
+(float64 es lento en la L40S; prueba float32 y compara el error), la cantidad de
+hilos de CPU y que la primera llamada (compilación) se excluye y se reporta aparte.
+\end{Mision}
+
+\begin{Jefe}{Maestra de JAX}{100}
+\begin{enumerate}
+  \item ¿Por qué \texttt{u[1:-1,1:-1] = x} no funciona con arreglos de JAX y qué se usa?
+  \item ¿Qué dispara una nueva compilación de una función con \texttt{jit}?
+  \item ¿Por qué una medición sin \texttt{block\_until\_ready} es engañosa?
+  \item ¿Cuándo conviene \texttt{vmap} y cuándo puede salir más lento?
+  \item ¿Por qué se compara con tolerancia y no con igualdad exacta?
+\end{enumerate}
+\end{Jefe}
+\begin{center}\Insignia{Maestra de JAX}\end{center}
+
+% ============================================================
+% CIERRE
+% ============================================================
+\section*{Hoja de logros y soluciones}
+\addcontentsline{toc}{section}{Hoja de logros y soluciones}
+
+\begin{center}
+\begin{tikzpicture}
+  \node[draw=Ciruela,fill=RosaClaro,rounded corners=8pt,inner sep=10pt,align=center,
+        text width=9cm,line width=1pt] {%
+    {\Large\bfseries\color{Ciruela} Experiencia del día 2}\\[4pt]
+    {\fontsize{28}{32}\selectfont\bfseries\color{RosaFuerte}\theXpTotal~XP}\\[4pt]
+    \Insignia{Domador de la GPU}\;\Insignia{Maestra de JAX}};
+\end{tikzpicture}
+\end{center}
+
+\begin{tcolorbox}[colback=RosaClaro,colframe=RosaProfundo,breakable]
+\textbf{Guardián de la GPU.}
+(1) Porque domina el costo fijo de lanzar un kernel, no el trabajo.
+(2) El bus PCIe ($\sim$10~GB/s); mantener los datos en la GPU y moverlos una vez de entrada y una de salida.
+(3) $5\times32+3=163$.
+(4) 43 veces en la L40S y 2 veces en la V100.
+(5) Cerca de $2\times$, porque mueve la mitad de los bytes.
+
+\medskip\textbf{Maestra de JAX.}
+(1) Los arreglos son inmutables; se usa \texttt{.at[...].set(...)}, que devuelve un arreglo nuevo.
+(2) Una forma, un dtype o un argumento estático nuevos.
+(3) Porque el trabajo es asíncrono: sin esperar solo mides el encolado.
+(4) Rinde con problemas pequeños que no llenan la GPU; puede ser más lento cuando cada problema ya la llena.
+(5) Porque XLA puede reordenar o fusionar operaciones, y el redondeo difiere entre backends.
+\end{tcolorbox}
+
+\end{document}
