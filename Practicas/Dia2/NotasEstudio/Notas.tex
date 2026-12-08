@@ -35,6 +35,7 @@
   \item Lección 03: cómo ejecuta trabajo una GPU y cuánto cuesta llevarle los datos.
   \item Lección 04: JAX con arreglos, \texttt{jit} y \texttt{vmap}.
   \item La presentación \emph{PyTorch y Flax} de Josef Ruzicka (17 diapositivas).
+  \item Lecciones 01 (PyTorch), 02 (Flax) y 03 (extra, red convolucional) de Josef Ruzicka.
 \end{itemize}
 \end{tcolorbox}
 \vfill
@@ -645,6 +646,447 @@ Si te sobra tiempo, \texttt{units/03-extra} trae una red convolucional y qué d�
 \end{Jefe}
 
 % ============================================================
+% PARTE 5: LECCION 01 PYTORCH
+% ============================================================
+\clearpage
+\section{Lección 01: PyTorch, de los tensores a un clasificador}
+
+\emph{Fuente: \texttt{units/01-pytorch} de Josef Ruzicka (45 min). Producto final:
+un clasificador con cerca de 97\,\% de exactitud y una medición guardada en
+\texttt{results/pytorch.jsonl}, que la lección de Flax retoma.}
+
+\begin{Mision}{Los datos y los tensores}{60}
+\textbf{MNIST}: 70\,000 imágenes de dígitos escritos a mano, de $28\times28$
+píxeles en escala de grises (cada píxel va de 0, blanco, a 1, negro), cada una con
+su \textbf{etiqueta}. Se \textbf{aplanan} a 784 números, así que un conjunto de
+imágenes es una tabla: una fila por imagen.
+\begin{itemize}
+  \item \textbf{60\,000 para entrenar} y \textbf{10\,000 para evaluar}. La red nunca ve las de
+        evaluación mientras aprende: miden si aprendió o solo memorizó.
+\end{itemize}
+Un \textbf{tensor} es el arreglo de PyTorch. Se parece al de NumPy con dos diferencias:
+\begin{enumerate}
+  \item \textbf{Puede vivir en la GPU}: \texttt{t.to(device)} lo copia; dos tensores en
+        dispositivos distintos no se pueden combinar.
+  \item \textbf{Puede registrar las operaciones} que se le hacen, para derivarlas después.
+\end{enumerate}
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Para\ldots} & \textbf{Se escribe}\\
+\midrule
+NumPy a tensor & \texttt{torch.from\_numpy(arreglo)}\\
+forma y tipo & \texttt{t.shape}, \texttt{t.dtype}\\
+mover a GPU o CPU & \texttt{t.to(device)}\\
+volver a NumPy & \texttt{t.cpu().numpy()}\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Ejercicio 1}: tomar las 5 primeras imágenes, convertirlas en tensor y moverlas a
+\texttt{device}.
+\end{Mision}
+
+\begin{Mision}{Autograd: PyTorch calcula las derivadas}{80}
+Entrenar es ajustar los \textbf{parámetros} para que la \textbf{pérdida} (grande si se
+equivoca, pequeña si acierta) baje. La derivada de la pérdida respecto de cada
+parámetro (el \textbf{gradiente}) dice cuánto sube la pérdida si el parámetro sube
+un poco; se mueve en la dirección \emph{contraria}:
+\[
+  w\leftarrow w-\mathrm{lr}\cdot\frac{\partial\,\text{pérdida}}{\partial w}
+\]
+El ejemplo de la lección: puntos de la recta $t=3x$ con ruido; el modelo $w\cdot x$
+debe encontrar $w=3$.
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[width=10cm,height=5.4cm,xmin=-0.3,xmax=4.5,ymin=-0.5,ymax=10.5,
+  xlabel={$w$},ylabel={pérdida},grid=both,grid style={RosaPolvo!60},thick,
+  domain=-0.3:4.5,samples=40]
+  \addplot[color=Ciruela] {(x-3)^2};
+  \addplot[mark=*,color=RosaFuerte,dashed,mark size=2pt] coordinates {(0,9)(1.8,1.44)(2.52,0.23)(2.808,0.037)};
+  \node[font=\scriptsize,text=Ciruela,anchor=south west] at (axis cs:0.1,9.1) {$w=0$};
+  \node[font=\scriptsize,text=Ciruela,anchor=south west] at (axis cs:2.9,1.0) {$w\to3$};
+\end{axis}
+\end{tikzpicture}\\[2pt]
+{\scriptsize Esquema del descenso de gradiente con una tasa de aprendizaje de 0.3.}
+\end{center}
+Tres detalles de PyTorch en cada paso:
+\begin{enumerate}
+  \item La actualización va dentro de \texttt{with torch.no\_grad():}: no es parte del
+        modelo y no debe registrarse.
+  \item \texttt{backward()} \textbf{suma} al gradiente que ya había: hay que borrarlo antes
+        del siguiente paso, o se acumulan los de pasos anteriores.
+  \item Se repite muchas veces: pérdida, derivar, dar el paso, borrar el gradiente.
+\end{enumerate}
+\textbf{Ejercicio 2}: completar el ciclo de \texttt{fit}; si está bien, $w$ va de 0 a 3.
+Esto es \emph{todo} el entrenamiento: lo que cambia después es la escala.
+\end{Mision}
+
+\begin{Mision}{Un modelo y el ciclo de entrenamiento}{90}
+Un modelo es una \textbf{clase} que hereda de \texttt{nn.Module}:
+\begin{itemize}
+  \item \texttt{\_\_init\_\_} crea las capas (empieza con \texttt{super().\_\_init\_\_()}); cada capa
+        guardada como atributo queda registrada en \texttt{model.parameters()}.
+  \item \texttt{forward(x)} define el cálculo; no se llama directo, se escribe \texttt{model(x)}.
+  \item \texttt{nn.Linear(entradas, salidas)}: suma ponderada más sesgo.
+\end{itemize}
+Un modelo \textbf{lineal} ya acierta cerca de 92\,\%. Con una \textbf{capa oculta} la red
+combina rasgos (trazos, curvas); entre las capas va una activación no lineal
+(\texttt{torch.relu}), porque dos capas lineales seguidas equivalen a una:
+\begin{center}\ttfamily\small
+784 píxeles $\to$ layer1 $\to$ 128 rasgos $\to$ ReLU $\to$ layer2 $\to$ 10 logits
+\end{center}
+La salida no lleva activación: son los \textbf{logits}. \textbf{Ejercicio 3}: la segunda
+capa y su uso en \texttt{forward}.
+
+\textbf{El ciclo} trabaja por lotes de, por ejemplo, 128 imágenes; una pasada por todos
+los lotes es una época.
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Pieza} & \textbf{Qué hace} & \textbf{Aquí}\\
+\midrule
+\texttt{DataLoader} & reparte en lotes, orden aleatorio por época & \texttt{train\_loader}\\
+función de pérdida & mide el error de un lote & \texttt{nn.CrossEntropyLoss()}\\
+optimizador & guarda los parámetros y da el paso & \texttt{torch.optim.Adam}\\
+\bottomrule
+\end{tabular}
+\end{center}
+Los cinco pasos por lote son los del ejercicio 2: mover el lote, predecir, pérdida,
+borrar gradientes y derivar, actualizar. \textbf{Ejercicio 4}: los pasos 4 y 5 de
+\texttt{train\_epoch}. Adam ajusta el tamaño del paso para cada parámetro y suele aprender
+más rápido que el descenso simple. Para evaluar: \texttt{model.eval()} y \texttt{torch.no\_grad()}.
+\end{Mision}
+
+\begin{Mision}{Medir en la GPU sin engañarse}{80}
+La GPU trabaja en \textbf{diferido}: la llamada retorna cuando el trabajo queda en la
+cola. Sin sincronizar, la medición puede ser \textbf{mil veces menor}: mide el encolado.
+\begin{lstlisting}
+import time
+import torch
+
+Start = time.perf_counter()
+Output = Model(Batch)                  # retorna al encolar
+Queued = time.perf_counter() - Start
+torch.cuda.synchronize()               # espera a la GPU
+Finished = time.perf_counter() - Start
+\end{lstlisting}
+(\texttt{loss.item()} también espera a la GPU.) La \textbf{frontera} de una medición honesta:
+\begin{center}
+\begin{tikzpicture}[Fuera/.style={draw=Ciruela,dashed,rounded corners=4pt,fill=white,minimum width=2.4cm,
+    minimum height=1cm,align=center,font=\scriptsize},
+  Dentro/.style={draw=Ciruela,rounded corners=4pt,fill=RosaFuerte,text=white,minimum width=5.2cm,
+    minimum height=1cm,align=center,font=\scriptsize\bfseries,line width=1pt},
+  Flecha/.style={-{Stealth},line width=1.1pt,RosaChicle}]
+  \node[Fuera] (A) {Cargar\\datos};
+  \node[Fuera,right=0.4cm of A] (B) {Copiar al\\dispositivo};
+  \node[Dentro,right=0.4cm of B] (C) {Una época de \texttt{train\_epoch}\\{\tiny lotes ya en el dispositivo, con \texttt{loss.item()}}};
+  \node[Fuera,right=0.4cm of C] (D) {Evaluar};
+  \draw[Flecha] (A)--(B); \draw[Flecha] (B)--(C); \draw[Flecha] (C)--(D);
+  \node[below=2pt of C,font=\tiny,text=Ciruela] {dentro del reloj};
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+  \item La \textbf{primera época} se mide aparte (incluye inicializaciones); de las siguientes
+        se reporta la \textbf{mediana} y la \textbf{dispersión} (rango intercuartílico, IQR).
+  \item Cada medición se guarda con la máquina y las versiones.
+  \item \textbf{Tamaño de lote}: con lote pequeño, cada paso es tan poco trabajo que domina el
+        costo fijo de lanzarlo y la época es mucho más lenta. Con lote grande la época
+        es más rápida, pero con las mismas épocas puede quedar con menos exactitud:
+        \emph{más rápido por época no es lo mismo que mejor}.
+  \item Opcional: precisión reducida (\texttt{bfloat16} con autocast) y
+        \texttt{torch.compile} (la primera época incluye la compilación).
+\end{itemize}
+\end{Mision}
+
+\begin{Jefe}{Entrenador de dígitos}{100}
+\begin{enumerate}
+  \item ¿Por qué se separan 10\,000 imágenes que la red nunca ve al entrenar?
+  \item ¿Por qué hay que borrar el gradiente antes del siguiente paso en PyTorch?
+  \item ¿Para qué sirve la activación entre las dos capas lineales?
+  \item ¿Qué mide un reloj alrededor de una llamada a la GPU sin sincronizar?
+  \item ¿Qué va fuera del reloj en la medición de una época?
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Entrenador de Dígitos}
+\end{Jefe}
+
+% ============================================================
+% PARTE 6: LECCION 02 FLAX
+% ============================================================
+\clearpage
+\section{Lección 02: Flax, el mismo clasificador sobre JAX}
+
+\emph{Fuente: \texttt{units/02-flax} de Josef Ruzicka (45 min). Se hace en la
+\textbf{misma sesión} que la lección 01: la comparación de tiempos solo vale en la
+misma máquina.}
+
+\begin{Mision}{Derivar con JAX y escribir el modelo en NNX}{80}
+\textbf{JAX} es una biblioteca de arreglos como NumPy que corre en la GPU, deriva y
+compila; \textbf{Flax NNX} es su biblioteca de redes y \textbf{Optax} sus optimizadores.
+\begin{itemize}
+  \item \textbf{Derivadas}: en PyTorch salen de \emph{registrar} lo que pasó; JAX
+        \emph{transforma funciones}. \texttt{jax.grad(loss)} devuelve \emph{otra función} que
+        calcula la derivada. No hay \texttt{.grad} que borrar: el gradiente es un valor.
+  \item \textbf{Aleatoriedad}: no hay semilla global; se crea una \textbf{llave}
+        (\texttt{jax.random.key(0)}) y se pasa explícitamente.
+  \item \textbf{Datos}: \texttt{jnp.asarray} equivale a \texttt{torch.from\_numpy(x).to(device)};
+        las etiquetas pasan a \texttt{int32}.
+  \item \textbf{GPU compartida}: \texttt{XLA\_PYTHON\_CLIENT\_PREALLOCATE=false} evita que JAX
+        reserve el 75\,\% de la memoria al iniciar.
+\end{itemize}
+Un modelo NNX es casi igual al de PyTorch: capas en \texttt{\_\_init\_\_}, cálculo en
+\texttt{\_\_call\_\_}. Cada capa recibe \texttt{rngs=rngs} (con \texttt{nnx.Rngs(0)} el modelo
+empieza siempre igual) y no hay \texttt{.to(device)}: los parámetros se crean en la GPU.
+\textbf{Ejercicios 1 y 2}: el gradiente con \texttt{jax.grad} y la red con capa oculta
+(784 $\to$ 128 $\to$ ReLU $\to$ 10, sin olvidar \texttt{rngs=rngs}).
+\end{Mision}
+
+\begin{Mision}{El paso de entrenamiento compilado}{80}
+Los mismos cinco pasos, escritos de otra forma:
+\begin{enumerate}
+  \item La pérdida es una \textbf{función} del modelo y del lote, con
+        \texttt{optax.softmax\_cross\_entropy\_with\_integer\_labels} (el
+        \texttt{nn.CrossEntropyLoss} de PyTorch).
+  \item \texttt{nnx.value\_and\_grad(loss\_fn)} calcula de una vez la pérdida y los gradientes
+        respecto de los parámetros del primer argumento.
+  \item \texttt{optimizer.update(model, grads)} actualiza (el \texttt{optimizer.step()} de
+        PyTorch). No hay \texttt{zero\_grad}: nada se acumula.
+  \item \texttt{@nnx.jit} \textbf{compila}: la primera vez traza la función y la convierte, con
+        XLA, en un solo programa para la GPU; las llamadas siguientes lo reutilizan.
+\end{enumerate}
+\textbf{Ejercicio 3}: \texttt{value\_and\_grad} y \texttt{optimizer.update} dentro de
+\texttt{train\_step}. La primera época tarda más porque incluye la compilación, y se llega a
+cerca de 97\,\%, como en PyTorch: es el mismo modelo con otra biblioteca.
+\end{Mision}
+
+\begin{Mision}{Qué se compila y cuándo}{70}
+\texttt{@nnx.jit} traza la función \textbf{la primera vez que ve unas formas y unos tipos},
+y después reutiliza el programa. El código de Python que no es cálculo con arreglos
+(un \texttt{print}, un contador) solo corre \emph{durante la traza}.
+\begin{lstlisting}
+@nnx.jit
+def Probe(Value):
+    print("trazando")      # solo corre al trazar
+    return Value * 2
+
+Probe(jnp.ones(3))   # imprime: primera traza
+Probe(jnp.ones(3))   # no imprime: reutiliza el programa
+Probe(jnp.ones(5))   # imprime: forma nueva, recompila
+\end{lstlisting}
+\begin{itemize}
+  \item Cada \textbf{forma nueva} cuesta una compilación. Por eso el ciclo usa
+        \texttt{drop\_last=True}: 60\,000 no es múltiplo de 128 y el último lote, más
+        pequeño, habría compilado otra versión del paso.
+  \item Con formas muy variables (frases de distinta longitud) se \textbf{rellena} hasta un
+        tamaño fijo y se \textbf{enmascara} el relleno.
+  \item En PyTorch no hay este costo, pero lanza cada operación por separado. ¿Cuál conviene?
+        \textbf{Medir.}
+  \item Depurar: un \texttt{print} dentro de \texttt{jit} solo corre al trazar; usa
+        \texttt{jax.debug.print}.
+\end{itemize}
+\end{Mision}
+
+\begin{Mision}{Medir y comparar con PyTorch}{80}
+La \textbf{misma frontera} que en PyTorch: una época sobre lotes ya en el dispositivo, el
+mismo tamaño de lote, y la pérdida convertida a \texttt{float} en cada paso (espera a la
+GPU, como \texttt{loss.item()}). La primera época (compilación) se reporta aparte. La
+comparación lee \texttt{results/pytorch.jsonl} y \emph{comprueba que se midió lo mismo, en la
+misma máquina y el mismo dispositivo} antes de dar una razón.
+
+\textbf{«Flax es $k$ veces más rápido que PyTorch» no es una afirmación válida.}
+Una afirmación válida nombra:
+\begin{itemize}
+  \item la \textbf{máquina y el dispositivo} (por ejemplo, una L40S compartida de Kabré);
+  \item el \textbf{modelo y el tamaño de lote} (784 $\to$ 128 $\to$ 10, lotes de 256);
+  \item \textbf{qué se midió y qué no} (una época con los datos ya en la GPU, sin la carga);
+  \item que la \textbf{primera época se excluye} y se reporta aparte (en JAX, la compilación);
+  \item la \textbf{dispersión}, y que \textbf{ambos llegan a una exactitud parecida}.
+\end{itemize}
+Con un modelo más grande, otro lote u otra GPU el resultado puede cambiar, incluso
+invertirse: esta red es pequeña y buena parte del tiempo es el costo fijo de cada paso.
+\end{Mision}
+
+\begin{Mision}{PyTorch y Flax lado a lado}{50}
+\begin{center}
+\begin{tabular}{@{}p{2.6cm}p{5.6cm}p{5.6cm}@{}}
+\toprule
+ & \textbf{PyTorch} & \textbf{Flax NNX (JAX)}\\
+\midrule
+Ejecución & operación por operación, al momento & el paso se traza una vez y se compila (XLA)\\
+Derivadas & se registran; \texttt{backward()} llena \texttt{.grad} & \texttt{jax.grad} y \texttt{nnx.value\_and\_grad} transforman una función\\
+Gradientes & se acumulan: \texttt{zero\_grad()} & son un valor: nada que borrar\\
+Aleatoriedad & semilla global & explícita (\texttt{rngs}, llaves)\\
+Primera llamada & inicializa la GPU & además \textbf{compila} (segundos)\\
+Formas nuevas & sin costo especial & cada forma nueva recompila\\
+Depurar & \texttt{print} y el depurador de siempre & \texttt{print} en \texttt{jit} solo al trazar\\
+\bottomrule
+\end{tabular}
+\end{center}
+Los dos resolvieron el mismo problema con la misma exactitud. Cuál es más rápido
+\emph{depende} del problema, del tamaño y de la máquina.
+\end{Mision}
+
+\begin{Jefe}{Maestra de la compilación}{100}
+\begin{enumerate}
+  \item ¿Cómo obtiene JAX una derivada, a diferencia de PyTorch?
+  \item ¿Por qué no existe \texttt{zero\_grad} en Flax?
+  \item ¿Cuándo se vuelve a compilar una función con \texttt{@nnx.jit}?
+  \item ¿Por qué el ciclo de entrenamiento usa \texttt{drop\_last=True}?
+  \item Un compañero dice «Flax es 2 veces más rápido». ¿Qué le preguntas?
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Maestra de la Compilación}
+\end{Jefe}
+
+% ============================================================
+% PARTE 7: LECCION 03 EXTRA (CNN)
+% ============================================================
+\clearpage
+\section{Lección 03 (extra): una red convolucional}
+
+\emph{Fuente: \texttt{units/03-extra} de Josef Ruzicka (20 a 30 min, opcional).
+Requiere la lección 01: usa las mismas piezas y agrega la \textbf{convolución}.}
+
+\begin{Mision}{Por qué una convolución}{60}
+La red de la lección 01 aplana cada imagen en 784 números: para ella el píxel 300 y el
+301 son dos números cualesquiera, y tiene que aprender desde cero que un trazo es un
+trazo \emph{en cada posición por separado}.
+
+Una \textbf{convolución} desliza un \textbf{filtro} pequeño (por ejemplo $3\times3$)
+por toda la imagen: en cada posición multiplica el filtro por los 9 píxeles de debajo y
+suma. El resultado es alto donde la imagen \emph{se parece al filtro}.
+\begin{center}
+\begin{tikzpicture}[Pixel/.style={draw=RosaChicle,minimum size=0.42cm,inner sep=0pt,fill=white},
+  Filtro/.style={draw=RosaFuerte,line width=1.6pt,minimum size=1.26cm,inner sep=0pt}]
+  \foreach \X in {0,...,6}{\foreach \Y in {0,...,6}{\node[Pixel] at ({\X*0.42},{-\Y*0.42}) {};}}
+  \node[Filtro] at (1.26,-1.26) {};
+  \node[font=\scriptsize,text=Ciruela] at (1.26,-3.5) {imagen};
+  \draw[-{Stealth},thick,RosaFuerte] (1.95,-1.26) -- (3.7,-1.26);
+  \foreach \X in {0,...,2}{\foreach \Y in {0,...,2}{\node[Pixel,fill=RosaPolvo] at ({4.2+\X*0.42},{-0.42-\Y*0.42}) {};}}
+  \node[font=\scriptsize,text=Ciruela] at (4.62,-2.35) {filtro $3\times3$};
+  \draw[-{Stealth},thick,RosaFuerte] (6.0,-1.26) -- (7.2,-1.26);
+  \foreach \X in {0,...,4}{\foreach \Y in {0,...,4}{\node[Pixel,fill=RosaClaro] at ({7.7+\X*0.42},{-0.2-\Y*0.42}) {};}}
+  \node[Pixel,fill=RosaFuerte] at (8.54,-1.04) {};
+  \node[font=\scriptsize,text=Ciruela] at (8.6,-2.7) {resultado};
+\end{tikzpicture}
+\end{center}
+Un mismo filtro detecta el mismo patrón (un borde, una esquina, un trazo) \textbf{en
+cualquier lugar} y solo tiene 9 números que aprender. Una red convolucional
+\emph{aprende sus propios filtros} con el mismo descenso de gradiente. Tras cada
+convolución suele venir una \textbf{ReLU} y un \textbf{max pooling}
+(\texttt{nn.MaxPool2d(2)}): de cada cuadro de $2\times2$ se queda con el mayor, así que la
+imagen se reduce a la mitad de alto y de ancho y las capas siguientes ven regiones más
+grandes.
+\end{Mision}
+
+\begin{Mision}{Tensores de 4 dimensiones y la red pequeña}{80}
+Las capas convolucionales reciben \textbf{(lote, canales, alto, ancho)}. Una imagen en
+escala de grises tiene 1 canal (a color serían 3). Los datos vienen aplanados,
+(lote, 784), así que hay que devolverles la forma de imagen; el \texttt{-1} en la primera
+dimensión deja que PyTorch calcule el tamaño del lote. \textbf{Ejercicio 1}: \texttt{as\_images}.
+
+La red tiene dos bloques convolucionales y una capa lineal:
+\begin{center}
+\begin{tikzpicture}[Bloque/.style={draw=Ciruela,rounded corners=4pt,fill=RosaClaro,minimum width=2.3cm,
+    minimum height=1cm,align=center,font=\scriptsize\bfseries,line width=0.8pt},
+  Flecha/.style={-{Stealth},line width=1.1pt,RosaFuerte}]
+  \node[Bloque] (A) {Imagen\\{\tiny $1\times28\times28$}};
+  \node[Bloque,fill=RosaPolvo,right=0.9cm of A] (B) {conv1 + ReLU + pool\\{\tiny $16\times14\times14$}};
+  \node[Bloque,fill=RosaPolvo,right=0.9cm of B] (C) {conv2 + ReLU + pool\\{\tiny $32\times7\times7$}};
+  \node[Bloque,right=0.9cm of C] (D) {head (lineal)\\{\tiny 1568 $\to$ 10 logits}};
+  \draw[Flecha] (A)--(B); \draw[Flecha] (B)--(C); \draw[Flecha] (C)--(D);
+\end{tikzpicture}
+\end{center}
+\texttt{nn.Conv2d(entrada, salida, kernel\_size=3, padding=1)} aprende \texttt{salida}
+filtros de $3\times3$ sobre los \texttt{entrada} canales; \texttt{padding=1} agrega un borde
+de ceros para que alto y ancho no cambien (solo el pooling los reduce). Antes de la
+capa lineal se aplana con \texttt{x.flatten(1)}. \textbf{Ejercicio 2}: la segunda capa
+\texttt{Conv2d} (de 16 a 32 canales) y su uso en \texttt{forward}.
+
+\textbf{Parámetros}, contando pesos y sesgos:
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Capa} & \textbf{Cuenta} & \textbf{Parámetros}\\
+\midrule
+conv1 & $16\times3\times3\times1+16$ & 160\\
+conv2 & $32\times3\times3\times16+32$ & 4\,640\\
+head & $1568\times10+10$ & 15\,690\\
+\midrule
+\textbf{Total} & & \textbf{20\,490}\\
+\bottomrule
+\end{tabular}
+\end{center}
+Frente a los 101\,770 de la red de la lección 01 es \textbf{una quinta parte}: los filtros
+se reutilizan en toda la imagen. Pero hace \textbf{más cálculo por imagen}, porque cada
+filtro se aplica en las 784 posiciones.
+\end{Mision}
+
+\begin{Mision}{Entrenarla, compararla y ver sus errores}{80}
+El ciclo de entrenamiento es \textbf{el mismo} de la lección 01; solo cambian el modelo y la
+forma de la entrada. Para comparar con justicia se entrena también la red de la lección 01
+con los mismos datos, el mismo optimizador y las mismas épocas.
+\begin{itemize}
+  \item Con las mismas dos épocas, la red convolucional suele quedar de 2 a 3 puntos por
+        encima (por ejemplo, 95\,\% frente a casi 98\,\%): \textbf{los errores bajan a la
+        mitad} con una quinta parte de los parámetros. Eso aporta saber que los píxeles
+        vecinos están relacionados.
+  \item Cada época de la CNN tarda más: más cálculo por imagen.
+\end{itemize}
+La exactitud es un solo número. Para ver \emph{qué} confunde la red se usa la
+\textbf{matriz de confusión}: fila = dígito verdadero, columna = dígito predicho; los
+aciertos quedan en la diagonal.
+\begin{center}
+\begin{tikzpicture}[Cel/.style={draw=RosaChicle,minimum size=0.42cm,inner sep=0pt}]
+  \foreach \I in {0,...,9}{\foreach \J in {0,...,9}{
+    \ifnum\I=\J
+      \node[Cel,fill=RosaChicle] at ({\J*0.42},{-\I*0.42}) {};
+    \else
+      \node[Cel,fill=white] at ({\J*0.42},{-\I*0.42}) {};
+    \fi
+  }}
+  \node[Cel,fill=RosaFuerte] at ({9*0.42},{-4*0.42}) {};
+  \node[font=\scriptsize,text=Ciruela,anchor=west] at (4.4,-1.68) {casilla (4, 9): cuántos 4 se clasificaron como 9};
+  \node[font=\scriptsize,text=Ciruela,anchor=west] at (4.4,-0.4) {diagonal: aciertos};
+  \node[font=\scriptsize\bfseries,text=Ciruela] at (1.9,0.55) {predicho};
+  \node[font=\scriptsize\bfseries,text=Ciruela,rotate=90] at (-0.7,-1.9) {verdadero};
+\end{tikzpicture}\\[2pt]
+{\scriptsize Esquema: no son datos reales.}
+\end{center}
+\textbf{Ejercicio 3}: para cada imagen, sumar 1 en la fila de su etiqueta y la columna de su
+predicción. Muchos errores son dígitos ambiguos incluso para una persona.
+\end{Mision}
+
+\begin{Mision}{Resumen y para explorar}{40}
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Idea} & \textbf{En PyTorch}\\
+\midrule
+filtro que se desliza por la imagen & \texttt{nn.Conv2d(entrada, salida, kernel\_size=3, padding=1)}\\
+reducir a la mitad & \texttt{nn.MaxPool2d(2)}\\
+imágenes como tensores & (lote, canales, alto, ancho): \texttt{x.reshape(-1, 1, 28, 28)}\\
+pasar a la capa lineal & \texttt{x.flatten(1)}\\
+ver qué se confunde & matriz de confusión: fila = verdadero, columna = predicho\\
+\bottomrule
+\end{tabular}
+\end{center}
+El ciclo de entrenamiento no cambió: lo que cambia de un problema a otro es, sobre todo,
+el modelo. Para explorar: un tercer bloque convolucional, o 32 y 64 filtros en lugar de
+16 y 32 (¿cuánto sube la exactitud y cuánto tarda más cada época?); y medir con
+\texttt{time\_call} una época de cada red (con \texttt{sync=torch.cuda.synchronize} en GPU).
+\end{Mision}
+
+\begin{Jefe}{Cazadora de bordes}{100}
+\begin{enumerate}
+  \item ¿Qué pierde la red de la lección 01 al aplanar la imagen?
+  \item ¿Qué hace un max pooling \texttt{nn.MaxPool2d(2)} con la imagen?
+  \item ¿Qué forma de tensor reciben las capas convolucionales?
+  \item ¿Por qué la CNN tiene menos parámetros pero tarda más por época?
+  \item ¿Dónde se ven los aciertos y dónde los errores en una matriz de confusión?
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Cazadora de Bordes}
+\end{Jefe}
+
+% ============================================================
 % CIERRE
 % ============================================================
 \section*{Hoja de logros y soluciones}
@@ -657,7 +1099,8 @@ Si te sobra tiempo, \texttt{units/03-extra} trae una red convolucional y qué d�
     {\Large\bfseries\color{Ciruela} Experiencia del día 2}\\[4pt]
     {\fontsize{28}{32}\selectfont\bfseries\color{RosaFuerte}\theXpTotal~XP}\\[4pt]
     \Insignia{Domador de la GPU}\;\Insignia{Maestra de JAX}\\[4pt]
-    \Insignia{Aprendiz de Redes}};
+    \Insignia{Aprendiz de Redes}\;\Insignia{Entrenador de Dígitos}\\[4pt]
+    \Insignia{Maestra de la Compilación}\;\Insignia{Cazadora de Bordes}};
 \end{tikzpicture}
 \end{center}
 
@@ -682,6 +1125,27 @@ Si te sobra tiempo, \texttt{units/03-extra} trae una red convolucional y qué d�
 (3) Mover datos, predecir, calcular la pérdida, calcular gradientes y actualizar con el optimizador.
 (4) PyTorch registra lo que pasó y deriva hacia atrás con \texttt{loss.backward()}; JAX transforma la función que se va a calcular (\texttt{grad}, \texttt{value\_and\_grad}).
 (5) Cuando se hacen muchas llamadas con la misma forma y tipo: la compilación se paga una vez y ahorra en cada llamada siguiente.
+
+\medskip\textbf{Entrenador de dígitos.}
+(1) Para medir si la red aprendió o solo memorizó.
+(2) Porque \texttt{backward()} suma al gradiente que ya había y se acumularían los de pasos anteriores.
+(3) Sin ella, dos capas lineales seguidas equivalen a una sola.
+(4) Solo el tiempo de encolar el trabajo, que puede ser mil veces menor que el real.
+(5) Cargar los datos, copiarlos al dispositivo y evaluar; la primera época se mide aparte.
+
+\medskip\textbf{Maestra de la compilación.}
+(1) Transforma funciones: \texttt{jax.grad(loss)} devuelve otra función que calcula la derivada.
+(2) Porque el gradiente es un valor, no se acumula en ningún lado.
+(3) Con una forma, un tipo o un argumento estático nuevos.
+(4) Porque 60\,000 no es múltiplo de 128 y el último lote, más pequeño, compilaría otra versión del paso.
+(5) Qué máquina y dispositivo, qué modelo y lote, qué se midió, si se excluyó la primera época y la dispersión, y si la exactitud es parecida.
+
+\medskip\textbf{Cazadora de bordes.}
+(1) La vecindad: no sabe que los píxeles contiguos están relacionados y debe aprender cada posición por separado.
+(2) De cada cuadro de $2\times2$ se queda con el mayor: la imagen se reduce a la mitad de alto y de ancho.
+(3) (lote, canales, alto, ancho); en escala de grises, 1 canal.
+(4) Los filtros se reutilizan en toda la imagen (menos parámetros), pero cada filtro se aplica en las 784 posiciones (más cálculo).
+(5) Los aciertos están en la diagonal; los errores, fuera de ella (la casilla fila 4, columna 9 cuenta los 4 clasificados como 9).
 \end{tcolorbox}
 
 \end{document}
