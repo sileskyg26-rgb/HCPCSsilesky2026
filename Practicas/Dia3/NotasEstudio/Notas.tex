@@ -1,0 +1,962 @@
+% ============================================================
+% Notas de estudio, dia 3. Compilar con: pdflatex Notas.tex (dos pasadas)
+% Parte 1: comunicacion entre nodos con MPI (Josef Ruzicka)
+% ============================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{../../Comun/HpcEstilo}
+
+\renewcommand{\HpcEncabezado}{Día 3 · MPI, Optuna e I/O}
+
+\begin{document}
+
+% ============================================================
+% PORTADA
+% ============================================================
+\begin{titlepage}
+\begin{tikzpicture}[remember picture,overlay]
+  \fill[RosaPolvo] (current page.north west) rectangle ([yshift=-9cm]current page.north east);
+  \fill[RosaChicle!60] ([yshift=-9cm]current page.north west) rectangle ([yshift=-9.4cm]current page.north east);
+  \foreach \X/\Y/\R in {2.5/-2.4/0.7,16.5/-1.4/0.6,18/-6.8/0.8,6/-7.4/0.5,12/-3.5/0.4}{
+    \fill[white,opacity=0.35] ([xshift=\X cm,yshift=\Y cm]current page.north west) circle (\R);
+  }
+\end{tikzpicture}
+\vspace*{2.2cm}
+\begin{center}
+  {\fontsize{38}{42}\selectfont\bfseries\color{Ciruela} Notas de estudio}\\[10pt]
+  {\Large\color{RosaProfundo}\bfseries Día 3 · Comunicación entre nodos}\\[1.4cm]
+  \Insignia{MPI con Python}
+\end{center}
+\vspace{3.2cm}
+\begin{tcolorbox}[colback=RosaClaro,colframe=RosaProfundo,arc=6pt,boxrule=1pt]
+\textbf{Qué cubren estas notas}
+\begin{itemize}
+  \item Lección \texttt{04-mpi} de Josef Ruzicka: procesos que se envían mensajes con \texttt{mpi4py}.
+  \item Lección \texttt{06-optuna} y diapositivas de Christian Asch: búsqueda de hiperparámetros sin engañarse al medir.
+  \item I/O científico de Luis Carlos N. Todd: presentación, HDF5 y compresión, formatos de modelos, GGUF y cuantización, Lustre y HDF5 paralelo.
+\end{itemize}
+\end{tcolorbox}
+\vfill
+\begin{center}\color{RosaProfundo}\small Costa Rica High Performance Computing School · 2026\end{center}
+\end{titlepage}
+
+\tableofcontents
+\clearpage
+
+% ============================================================
+% PARTE 1: MPI
+% ============================================================
+\section{MPI con Python: procesos que se envían mensajes}
+
+\emph{Fuente: \texttt{josef-ruzicka/units/04-mpi} (30 min, solo CPU). Lleva a la práctica
+la presentación de memoria distribuida (\emph{Inter-node communication}) con
+\texttt{mpi4py}. La presentación como tal no está en el repositorio: estas notas
+parten de la lección.}
+
+\begin{Mision}{Memoria compartida frente a memoria distribuida}{50}
+En la introducción al HPC, los sistemas de \textbf{memoria compartida} (UMA y ccNUMA)
+dejan que todos los procesadores vean la misma memoria; \textbf{OpenMP} se usa ahí. Pero
+un clúster tiene muchos nodos, y cada uno tiene \textbf{su propia memoria}: es
+\textbf{memoria distribuida}, y se programa con \textbf{MPI} (\emph{Message Passing
+Interface}), la biblioteca con la que se programan casi todos los supercomputadores.
+\begin{center}
+\begin{tikzpicture}[Cpu/.style={draw=Ciruela,fill=RosaPolvo,minimum size=0.55cm,inner sep=0pt,font=\tiny},
+  Mem/.style={draw=Ciruela,fill=RosaClaro,minimum width=2.2cm,minimum height=0.6cm,font=\scriptsize\bfseries}]
+  % memoria compartida
+  \node[font=\scriptsize\bfseries,text=Ciruela] at (1.5,2.1) {Memoria compartida (OpenMP)};
+  \foreach \I in {0,1,2,3}{\node[Cpu] (C\I) at ({0.3+\I*0.8},1.3) {P\I};}
+  \node[Mem,minimum width=3.2cm] (M) at (1.5,0.2) {una memoria común};
+  \foreach \I in {0,1,2,3}{\draw[RosaChicle,thick] (C\I)--({0.3+\I*0.8},0.5);}
+  % memoria distribuida
+  \node[font=\scriptsize\bfseries,text=Ciruela] at (8.2,2.1) {Memoria distribuida (MPI)};
+  \foreach \I in {0,1,2,3}{
+    \node[Cpu] (D\I) at ({6.2+\I*1.35},1.3) {P\I};
+    \node[Mem,minimum width=1.1cm] (N\I) at ({6.2+\I*1.35},0.2) {mem \I};
+    \draw[RosaChicle,thick] (D\I)--(N\I);
+  }
+  \draw[RosaFuerte,line width=1.6pt] (6.2,-0.55) -- (10.25,-0.55);
+  \foreach \I in {0,1,2,3}{\draw[RosaFuerte,thick] ({6.2+\I*1.35},-0.1) -- ({6.2+\I*1.35},-0.55);}
+  \node[font=\tiny,text=Ciruela] at (8.2,-0.8) {red entre nodos: mensajes};
+\end{tikzpicture}
+\end{center}
+Cada proceso es independiente: \textbf{una variable del proceso 0 no existe en el proceso
+1}. La única forma de compartir datos es \textbf{enviar un mensaje}.
+\end{Mision}
+
+\begin{Mision}{Hola mundo: SPMD, \emph{rank} y comunicador}{60}
+MPI sigue el modelo \textbf{SPMD} (\emph{single program, multiple data}): \textbf{todos los
+procesos ejecutan el mismo programa}. Los distingue su \textbf{rank}, un número de 0 a
+\texttt{size - 1}. El grupo de procesos que se comunican es un \textbf{comunicador};
+\texttt{MPI.COMM\_WORLD} los contiene a todos. \texttt{if rank == 0:} hace que un proceso
+haga algo distinto: así se reparte el trabajo.
+\begin{lstlisting}
+from mpi4py import MPI
+
+Comm = MPI.COMM_WORLD       # el comunicador con todos los procesos
+Rank = Comm.Get_rank()      # quién soy: 0, 1, 2, ...
+Size = Comm.Get_size()      # cuántos somos
+print(f"Hola, soy el proceso {Rank} de {Size}")
+if Rank == 0:
+    print("(solo el proceso 0 imprime esta línea)")
+\end{lstlisting}
+\textbf{Cómo corre desde un cuaderno}: un programa MPI son varios procesos que arrancan
+juntos, y el kernel de Jupyter es uno solo. Por eso cada programa se escribe a un archivo
+con \texttt{\%\%writefile} y se lanza con \texttt{mpi.run(\textquotedbl archivo.py\textquotedbl , n=4)}, que equivale
+a \texttt{mpiexec -n 4 python archivo.py}.
+\begin{itemize}
+  \item \textbf{El orden de las líneas cambia} en cada ejecución: los procesos son
+        independientes y nada garantiza quién imprime primero.
+  \item Cambiar \texttt{n=4} por \texttt{n=2} u \texttt{n=8}: el programa es el mismo, solo
+        cambia cuántas copias corren.
+\end{itemize}
+\textbf{Entornos}: MPI viene de PyPI junto con \texttt{mpi4py} (MPICH en Linux y macOS,
+Intel MPI en Windows); en Kabré no hace falta cargar módulos, y si el entorno se
+construyó antes de esta lección hay que volver a ejecutar
+\texttt{bash jobs/kabre/setup-ondemand.sh}.
+\end{Mision}
+
+\begin{Mision}{Mensajes punto a punto y el bloqueo mutuo}{80}
+Un proceso llama \texttt{send} con el destino (\texttt{dest}) y otro \texttt{recv} con el
+origen (\texttt{source}). Cada operación tiene dos versiones:
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & \textbf{Minúscula: \texttt{send}, \texttt{recv}} & \textbf{Mayúscula: \texttt{Send}, \texttt{Recv}}\\
+\midrule
+Qué envía & cualquier objeto de Python & un arreglo de NumPy\\
+Cómo & lo serializa (\emph{pickle}) & envía la memoria del arreglo, sin copiarla\\
+Cuándo & mensajes pequeños, cómodo & datos grandes, mucho más rápido\\
+\bottomrule
+\end{tabular}
+\end{center}
+Con la mayúscula, quien recibe \textbf{prepara antes} un arreglo del tamaño y tipo correctos:
+MPI necesita saber cuántos datos y de qué tipo (los \emph{datatypes}).
+
+\textbf{Bloqueo mutuo} (\emph{deadlock}): \texttt{recv} es \emph{bloqueante}. Si los dos
+procesos empiezan por \texttt{recv}, cada uno espera un mensaje que el otro nunca envía.
+El programa no falla: \textbf{se queda detenido para siempre}.
+\begin{center}
+\begin{tikzpicture}[Proc/.style={draw=Ciruela,rounded corners=5pt,fill=RosaClaro,minimum width=3.0cm,
+    minimum height=1.3cm,align=center,font=\scriptsize\bfseries,line width=0.9pt}]
+  \node[Proc] (A) at (0,0) {proceso 0\\{\tiny recv(source=1)}\\{\tiny send nunca se ejecuta}};
+  \node[Proc] (B) at (6,0) {proceso 1\\{\tiny recv(source=0)}\\{\tiny send nunca se ejecuta}};
+  \draw[-{Stealth},thick,RosaFuerte,bend left=30] (A.north) to node[above,font=\tiny,text=Ciruela] {espera un mensaje de 1} (B.north);
+  \draw[-{Stealth},thick,RosaFuerte,bend left=30] (B.south) to node[below,font=\tiny,text=Ciruela] {espera un mensaje de 0} (A.south);
+\end{tikzpicture}
+\end{center}
+Soluciones: invertir el orden en \emph{uno} de los procesos (frágil con muchos), usar
+\textbf{\texttt{sendrecv}} (envía y recibe en una sola llamada, sin riesgo de bloqueo) o las
+operaciones \textbf{no bloqueantes} \texttt{isend} e \texttt{irecv}, que vuelven enseguida y se
+completan con \texttt{wait}.
+
+\textbf{Ejercicio 1, un anillo}: cada proceso envía su rank al vecino de la derecha y
+recibe el de la izquierda. Después del último viene el 0: el operador \texttt{\%} hace esa
+vuelta.
+\begin{center}
+\begin{tikzpicture}[Nodo/.style={circle,draw=Ciruela,fill=RosaPolvo,minimum size=0.9cm,font=\small\bfseries}]
+  \foreach \I in {0,1,2,3}{
+    \pgfmathtruncatemacro{\Ang}{90-\I*90}
+    \node[Nodo] (R\I) at (\Ang:1.5) {\I};
+  }
+  \foreach \I in {0,1,2,3}{
+    \pgfmathtruncatemacro{\J}{mod(\I+1,4)}
+    \draw[-{Stealth},thick,RosaFuerte,bend left=22] (R\I) to (R\J);
+  }
+  \node[font=\scriptsize,text=Ciruela,anchor=west] at (2.2,0) {$0\to1\to2\to3\to0$};
+  \node[font=\scriptsize,text=Ciruela,anchor=west] at (2.2,-0.5) {el proceso 1 recibe del 0;};
+  \node[font=\scriptsize,text=Ciruela,anchor=west] at (2.2,-0.9) {el proceso 0 recibe del 3};
+\end{tikzpicture}
+\end{center}
+Lo que se completa: el rank de la derecha y el de la izquierda (con la vuelta) y la llamada
+a \texttt{sendrecv}. En Python, \texttt{-1 \% 4} es 3, así que el resto sirve para el proceso 0.
+\end{Mision}
+
+\begin{Mision}{Operaciones colectivas y calcular $\pi$}{90}
+En una operación \textbf{colectiva} participan \textbf{todos} los procesos del comunicador y
+todos llaman la misma función. Son más cortas y más rápidas: MPI usa algoritmos en
+árbol y la red de la máquina mejor que una serie de \texttt{send}.
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Operación} & \textbf{Qué hace}\\
+\midrule
+\texttt{bcast(x, root=0)} & el proceso 0 envía \texttt{x} a todos\\
+\texttt{scatter(lista, root=0)} & el 0 reparte una lista: un elemento a cada proceso\\
+\texttt{gather(x, root=0)} & el 0 recoge un valor de cada proceso, en una lista\\
+\texttt{reduce(x, op=MPI.SUM, root=0)} & combina un valor de cada proceso; queda en el 0\\
+\texttt{allreduce(x, op=MPI.SUM)} & como \texttt{reduce}, pero \textbf{todos} reciben el resultado\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Ejercicio 2, $\pi$ entre varios procesos}: el área bajo $4/(1+x^2)$ entre 0 y 1 es
+exactamente $\pi$. Con la regla del punto medio, $N$ franjas de ancho $h=1/N$:
+\[
+  \pi\approx h\sum_{i=0}^{N-1}\frac{4}{1+x_i^2},\qquad x_i=(i+0.5)\,h
+\]
+Cada franja es independiente, así que el trabajo se reparte sin comunicación hasta el final.
+Con \texttt{size} procesos, el proceso \texttt{rank} toma las franjas
+\texttt{rank, rank + size, rank + 2·size, \ldots}: un reparto \textbf{cíclico}, como repartir
+cartas. Al final, \texttt{reduce} suma lo de todos.
+\begin{center}
+\begin{tikzpicture}[Franja/.style={draw=Ciruela,minimum width=0.85cm,minimum height=0.6cm,font=\scriptsize}]
+  \foreach \I/\C in {0/RosaClaro,1/RosaPolvo,2/RosaChicle,3/RosaFuerte,4/RosaClaro,5/RosaPolvo,
+                     6/RosaChicle,7/RosaFuerte,8/RosaClaro,9/RosaPolvo,10/RosaChicle,11/RosaFuerte}{
+    \node[Franja,fill=\C] at ({\I*0.88},0) {\I};
+  }
+  \foreach \K/\C in {0/RosaClaro,1/RosaPolvo,2/RosaChicle,3/RosaFuerte}{
+    \fill[\C,draw=Ciruela] ({\K*2.6},-1.1) rectangle ({\K*2.6+0.4},-0.8);
+    \node[anchor=west,font=\scriptsize] at ({\K*2.6+0.5},-0.95) {proceso \K};
+  }
+\end{tikzpicture}\\[2pt]
+{\scriptsize Reparto cíclico de 12 franjas entre 4 procesos: el proceso 0 toma 0, 4 y 8.}
+\end{center}
+Lo que se completa: los índices de cada proceso (un \texttt{range} con inicio, fin y paso) y la
+llamada a \texttt{reduce}, que en los demás procesos devuelve \texttt{None}.
+
+\textbf{¿Más procesos, más rápido?} Solo hasta los núcleos disponibles: con más procesos que
+núcleos, se turnan el mismo núcleo y ya no se gana.
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[width=10cm,height=5cm,xmin=1,xmax=8,ymin=0,ymax=9,domain=1:8,samples=60,
+  xlabel={Procesos},ylabel={Aceleración (esquema)},grid=both,grid style={RosaPolvo!60},thick,
+  legend pos=north west,legend style={font=\scriptsize,fill=RosaClaro,draw=RosaChicle}]
+  \addplot[dashed,color=Carbon] {x};
+  \addlegendentry{ideal}
+  \addplot[color=RosaFuerte] {(x<=4)*x+(x>4)*4};
+  \addlegendentry{4 núcleos}
+\end{axis}
+\end{tikzpicture}\\[2pt]
+{\scriptsize Esquema ilustrativo, no son mediciones: Colab tiene 2 núcleos, así que allí se aplana antes.}
+\end{center}
+\end{Mision}
+
+\begin{Mision}{De MPI a PyTorch: \texttt{Allreduce}}{80}
+¿Cómo se entrena una red con \textbf{varias GPU}? Con \textbf{paralelismo de datos}: cada GPU
+tiene una copia completa del modelo y procesa una parte distinta del lote. Cada una calcula
+\emph{su} gradiente, y antes de actualizar se \textbf{suman los gradientes de todas}, para que
+todas den exactamente el mismo paso y las copias sigan iguales. Esa suma, con el resultado en
+\textbf{todos} los procesos, es un \texttt{Allreduce}:
+\begin{center}
+\begin{tikzpicture}[G/.style={draw=Ciruela,rounded corners=3pt,fill=RosaClaro,minimum width=1.5cm,minimum height=0.6cm,font=\scriptsize},
+  H/.style={G,fill=RosaPolvo},Op/.style={draw=Ciruela,circle,fill=RosaFuerte,text=white,minimum size=1.9cm,align=center,font=\scriptsize\bfseries}]
+  \foreach \I in {0,1,2,3}{
+    \node[G] (E\I) at (0,{-\I*0.9}) {$g_\I$ (proceso \I)};
+    \node[H] (S\I) at (7.6,{-\I*0.9}) {$\sum g$ (proceso \I)};
+  }
+  \node[Op] (A) at (3.8,-1.35) {Allreduce\\suma};
+  \foreach \I in {0,1,2,3}{
+    \draw[-{Stealth},thick,RosaChicle] (E\I)--(A);
+    \draw[-{Stealth},thick,RosaFuerte] (A)--(S\I);
+  }
+\end{tikzpicture}
+\end{center}
+Con \texttt{Reduce}, solo el proceso 0 tendría la suma y los demás se quedarían con un
+gradiente viejo: las copias del modelo dejarían de ser iguales. Es lo que hace
+\texttt{DistributedDataParallel} de PyTorch después de cada \texttt{loss.backward()}, con
+NCCL (la biblioteca de NVIDIA para comunicar GPU); JAX lo hace con \texttt{jax.lax.psum}.
+\begin{lstlisting}
+import numpy as np
+from mpi4py import MPI
+
+Comm = MPI.COMM_WORLD
+Rank, Size = Comm.Get_rank(), Comm.Get_size()
+LocalGrad = np.array([...])   # gradiente sobre la parte de este proceso
+Grad = np.zeros(1)            # aquí llega la suma de todos
+# Comm.Allreduce(enviar, recibir, op=MPI.SUM) suma LocalGrad de todos
+# y deja el resultado en Grad de cada proceso
+\end{lstlisting}
+\textbf{Ejercicio 3}: sumar los gradientes de todos con \texttt{Allreduce}. El ejemplo
+retoma el de la lección 01 de PyTorch (encontrar $w$ en $t=3x$ con descenso de gradiente),
+con cada proceso con su parte de los datos (\texttt{x[rank::size]}, el mismo reparto
+cíclico). Con 1 o con 4 procesos se obtiene \textbf{el mismo} $w$: repartir los datos no cambia
+el resultado, solo quién hace cada parte. En una red real el gradiente son millones de
+números y el \texttt{Allreduce} se hace en \emph{cada paso}: por eso la velocidad de la red
+entre nodos y los algoritmos de \texttt{Allreduce} eficientes importan tanto para entrenar
+modelos grandes.
+\end{Mision}
+
+\begin{Mision}{Resumen de la lección}{40}
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Idea} & \textbf{En mpi4py}\\
+\midrule
+SPMD: un programa, varios procesos & \texttt{mpiexec -n 4 python programa.py}\\
+quién soy, cuántos somos & \texttt{comm.Get\_rank()}, \texttt{comm.Get\_size()}\\
+punto a punto & \texttt{send}/\texttt{recv}; con NumPy, \texttt{Send}/\texttt{Recv}\\
+bloqueo mutuo y cómo evitarlo & \texttt{sendrecv}, o \texttt{isend}/\texttt{irecv} y \texttt{wait}\\
+colectivas & \texttt{bcast}, \texttt{scatter}, \texttt{gather}, \texttt{reduce}, \texttt{allreduce}\\
+entrenar en varias GPU & \texttt{Allreduce} de gradientes (DDP, \texttt{psum})\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Para explorar}: en \texttt{pi.py}, cambiar el reparto cíclico por bloques contiguos
+(el resultado debe ser el mismo); y en \texttt{mensajes.py}, enviar un arreglo de 10 millones de
+números con \texttt{send} y con \texttt{Send} y medir cada uno con \texttt{MPI.Wtime()}.
+\end{Mision}
+
+\begin{Jefe}{Mensajero MPI}{100}
+\begin{enumerate}
+  \item ¿Qué significa SPMD y qué distingue a un proceso de otro?
+  \item ¿Cuál es la diferencia práctica entre \texttt{send} y \texttt{Send}?
+  \item ¿Por qué dos procesos que empiezan con \texttt{recv} se quedan detenidos y cómo se evita?
+  \item ¿En qué se diferencian \texttt{reduce} y \texttt{allreduce}, y cuál se usa para sumar gradientes?
+  \item Con 4 núcleos, ¿qué pasa al correr el cálculo de $\pi$ con 8 procesos?
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Mensajero MPI}
+\end{Jefe}
+
+% ============================================================
+% PARTE 2: OPTUNA
+% ============================================================
+\clearpage
+\section{Optuna: buscar hiperparámetros sin engañarse}
+
+\emph{Fuente: \texttt{christian-asch/units/06-optuna} y \texttt{slides/06-optuna.pdf} (120 min,
+20 de diapositivas). Problema: clasificar CIFAR-10 con una red convolucional pequeña en la GPU.}
+
+\begin{Mision}{Parámetros, hiperparámetros y el espacio de búsqueda}{50}
+Los \textbf{parámetros} (los pesos $w_i$ y el sesgo $b$) los \emph{aprende} el descenso de
+gradiente. Los \textbf{hiperparámetros} los fija uno \emph{antes} de entrenar: ancho y
+profundidad de la red, tasa de aprendizaje $\eta$, tamaño del lote, épocas, optimizador. No hay
+gradiente que los ajuste: \textbf{evaluar un valor es entrenar un modelo completo}, y a cada
+entrenamiento se le llama un \textbf{ensayo}.
+
+Es un problema de optimización dentro de otro:
+\[
+  \lambda^{*} = \arg\max_{\lambda\in\Lambda}\; V\!\bigl(\underbrace{A(D_{\mathrm{entr}},\lambda)}_{\text{entrenar}},\,D_{\mathrm{val}}\bigr)
+\]
+Adentro, el entrenamiento ajusta los pesos con $\lambda$ fijo; afuera, la búsqueda ajusta $\lambda$.
+Es difícil porque $f(\lambda)$ es una \textbf{caja negra}: espacio mixto (reales, enteros,
+categorías, condiciones), cara (segundos a días por ensayo), sin gradiente y con ruido (otra
+semilla, otro resultado).
+
+\begin{center}
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Hiperparámetro} & \textbf{Tipo} & \textbf{Escala} & \textbf{En Optuna}\\
+\midrule
+tasa de aprendizaje & real & logarítmica & \texttt{suggest\_float(..., log=True)}\\
+ancho de la red & entero & logarítmica & \texttt{suggest\_int(..., log=True)}\\
+dropout & real & lineal & \texttt{suggest\_float}\\
+optimizador & categoría & --- & \texttt{suggest\_categorical}\\
+momento & real & solo con SGD & un \texttt{if} dentro del objetivo\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Escala logarítmica} cuando importa el orden de magnitud: de $10^{-4}$ a $10^{-3}$ cuenta
+tanto como de $10^{-2}$ a $10^{-1}$. El espacio también se elige: lo que queda fuera no se
+encuentra.
+\end{Mision}
+
+\begin{Pista}
+\textbf{Define-by-run}: el espacio de búsqueda es código de Python que se ejecuta en cada ensayo,
+así que una condición (``el momento solo existe con SGD'') es simplemente un \texttt{if}.
+\end{Pista}
+
+\begin{Mision}{Rejilla, azar y TPE con el mismo presupuesto}{70}
+Con el mismo número de ensayos, ¿cómo se reparten? Si solo un hiperparámetro importa (el eje
+horizontal, la tasa de aprendizaje), la \textbf{rejilla} prueba pocos valores distintos y el
+\textbf{azar} prueba uno nuevo en cada ensayo (Bergstra y Bengio, 2012).
+\begin{center}
+\begin{tikzpicture}[x=0.5cm,y=0.5cm]
+  % Rejilla 3x3
+  \draw[Ciruela,thick] (0,0) rectangle (6,6);
+  \foreach \X in {1,3,5}{\foreach \Y in {1,3,5}{\fill[RosaFuerte] (\X,\Y) circle (0.16);}}
+  \foreach \X in {1,3,5}{\draw[RosaProfundo,thick] (\X,-0.9)--(\X,-0.5);}
+  \node[Ciruela,font=\small\bfseries] at (3,7) {Rejilla: 3 valores de lr};
+  \node[Carbon,font=\footnotesize] at (3,-1.6) {lr (importante)};
+  % Azar 9 puntos
+  \begin{scope}[xshift=8.5cm]
+    \draw[Ciruela,thick] (0,0) rectangle (6,6);
+    \foreach \X/\Y in {0.6/4.2,1.3/1.1,2.0/5.3,2.7/2.6,3.4/0.7,4.1/4.8,4.7/3.0,5.3/5.6,5.6/1.8}{
+      \fill[RosaFuerte] (\X,\Y) circle (0.16);
+      \draw[RosaProfundo,thick] (\X,-0.9)--(\X,-0.5);
+    }
+    \node[Ciruela,font=\small\bfseries] at (3,7) {Azar: 9 valores de lr};
+    \node[Carbon,font=\footnotesize] at (3,-1.6) {lr (importante)};
+  \end{scope}
+\end{tikzpicture}
+\end{center}
+Con cuatro hiperparámetros y 32 ensayos, una rejilla solo alcanza para 2 valores de uno y 4 de
+otro ($2\times4\times2\times2$), mientras que el azar prueba 32 valores distintos de cada uno.
+
+\textbf{Optimización bayesiana}: usar el historial. Se ajusta un \emph{modelo sustituto} barato de
+$f$ a los ensayos hechos, una \emph{función de adquisición} puntúa cada $\lambda$ (alto donde la
+predicción es buena, \emph{explotar}, o incierta, \emph{explorar}) y se entrena en el mejor. Decidir
+el siguiente ensayo cuesta milisegundos; hacerlo, minutos.
+
+\textbf{TPE} (\emph{Tree-structured Parzen Estimator}, el muestreador por defecto de Optuna):
+\begin{enumerate}
+  \item los primeros 10 ensayos son al azar;
+  \item separa los ensayos en \emph{los mejores} y \emph{los demás};
+  \item estima con qué frecuencia aparece cada valor en cada grupo: $\ell(x)$ y $g(x)$;
+  \item propone valores donde $\ell(x)/g(x)$ es grande: parecidos a los buenos y distintos de los malos.
+\end{enumerate}
+Maneja bien espacios mixtos y condicionales. En la lección, TPE concentra los ensayos en la zona
+buena después de sus 10 ensayos al azar. Y en estos entrenamientos cortos, el mejor ancho queda
+en el \textbf{borde} del espacio (hasta 64): \emph{eso es una señal} de que el óptimo puede estar
+afuera, y en un estudio real se ampliaría el intervalo.
+\end{Mision}
+
+\begin{Mision}{Poda: detener temprano lo que va mal}{50}
+La curva de aprendizaje es una medición \emph{barata y aproximada} del resultado final
+(multifidelidad). Con \texttt{trial.report(valor, época)} el ensayo informa su exactitud de
+validación y con \texttt{trial.should\_prune()} pregunta si debe seguir.
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[width=10cm,height=5.6cm,xlabel={época},ylabel={exactitud en validación},
+  xmin=1,xmax=5,ymin=0.78,ymax=0.96,xtick={1,2,3,4,5},
+  legend pos=south east,legend style={font=\footnotesize,draw=RosaChicle},
+  grid=both,grid style={RosaPolvo!50},tick label style={font=\footnotesize}]
+  \addplot[RosaFuerte,thick,mark=*] coordinates {(1,0.84)(2,0.89)(3,0.91)(4,0.93)(5,0.94)};
+  \addlegendentry{completo}
+  \addplot[RosaProfundo,thick,mark=*,forget plot] coordinates {(1,0.82)(2,0.88)(3,0.905)(4,0.92)(5,0.93)};
+  \addplot[Ciruela,dashed,very thick] coordinates {(1,0.83)(2,0.875)(3,0.9)(4,0.915)(5,0.925)};
+  \addlegendentry{mediana}
+  \addplot[gray,thick,mark=x] coordinates {(1,0.80)(2,0.82)(3,0.83)};
+  \addlegendentry{podado}
+  \addplot[gray,thick,mark=x,forget plot] coordinates {(1,0.79)(2,0.81)};
+  \addplot[gray,thick,mark=x,forget plot] coordinates {(1,0.81)(2,0.85)(3,0.86)};
+\end{axis}
+\end{tikzpicture}
+\end{center}
+\textbf{Regla de la mediana} (\texttt{MedianPruner}): se poda el ensayo que va por debajo de la
+mediana de los anteriores \emph{en la misma época}. También existen mitades sucesivas e Hyperband:
+muchos ensayos con poco presupuesto y solo la mejor fracción recibe más. El tiempo ahorrado se
+gasta en más ensayos.
+
+\textbf{El precio}: se decide con información parcial; un ensayo que empieza lento pero termina
+bien (por ejemplo, con una tasa de aprendizaje pequeña) podría podarse por error.
+\end{Mision}
+
+\begin{Mision}{El peligro: elegir con los datos con que se mide}{80}
+\[
+  \underbrace{\text{exactitud medida}}_{\text{lo que vemos}} =
+  \underbrace{\text{exactitud real}}_{\text{lo que queremos}} +
+  \underbrace{\text{ruido}}_{\text{qué imágenes tocaron, qué semilla}}
+\]
+Elegir el mejor de $n$ ensayos es tomar un \textbf{máximo}, y el máximo de mediciones con ruido
+queda por encima del valor real: el ganador ganó, en parte, por \textbf{suerte} en esas
+imágenes, y en imágenes nuevas esa suerte no se repite. Más ensayos, más oportunidades de suerte;
+menos imágenes, más ruido.
+
+La lección lo mide sin tocar la prueba: toma 200 imágenes de validación como ``conjunto de
+selección'', elige el mejor ensayo con ellas y compara con las demás (promedio de 1000
+sorteos). Con 64 ensayos al azar en CIFAR-10, el optimismo es de unos \textbf{3 puntos} con 200
+imágenes (del tamaño de las diferencias por las que se elige) y menos de un punto con 1000.
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[width=10.5cm,height=6cm,xmode=log,log basis x=2,
+  xtick={1,2,4,8,16,32,64},xticklabels={1,2,4,8,16,32,64},minor tick num=0,
+  xlabel={ensayos comparados},ylabel={exactitud del elegido (\%)},
+  ymin=59,ymax=66,legend pos=north west,legend style={font=\footnotesize,draw=RosaChicle},
+  grid=both,grid style={RosaPolvo!50},tick label style={font=\footnotesize}]
+  \addplot[RosaFuerte,thick,mark=*] coordinates {(1,61)(2,62)(4,62.7)(8,63.4)(16,64)(32,64.6)(64,65)};
+  \addlegendentry{reportada (200 imágenes)}
+  \addplot[Ciruela,thick,mark=square*] coordinates {(1,61)(2,61.2)(4,61.4)(8,61.6)(16,61.8)(32,61.9)(64,62)};
+  \addlegendentry{mismo modelo, datos nuevos}
+\end{axis}
+\end{tikzpicture}
+\end{center}
+{\footnotesize\emph{Esquema con valores aproximados que ilustra la forma de la figura de la
+diapositiva 13; los números exactos salen al correr la sección 3 del cuaderno.}}
+
+\medskip
+\textbf{Tres conjuntos, tres trabajos} (CIFAR-10 trae entrenamiento y prueba; la validación se
+separa del entrenamiento):
+\begin{center}
+\begin{tabular}{@{}lrll@{}}
+\toprule
+\textbf{Conjunto} & \textbf{Imágenes} & \textbf{Para qué} & \textbf{Cuántas veces}\\
+\midrule
+\texttt{train} & 45\,000 & ajustar los pesos & en cada ensayo\\
+\texttt{validation} & 5\,000 & comparar y elegir & en cada ensayo\\
+\texttt{test} & 10\,000 & reportar & \textbf{una vez}\\
+\bottomrule
+\end{tabular}
+\end{center}
+El mejor puntaje de validación también es optimista, por eso \emph{no} es el que se reporta. Si
+después de ver la prueba cambia algo y mide otra vez, la prueba se volvió validación. Elegir la
+época de parada, el preprocesamiento o la arquitectura también es elegir.
+
+\textbf{Validación cruzada} (pocos datos): dividir el entrenamiento en $k$ pliegues, entrenar $k$
+veces validando con uno distinto y comparar el promedio. Usa todos los datos para validar y
+reduce el ruido, pero cuesta $k$ veces más por ensayo; la prueba sigue aparte.
+\end{Mision}
+
+\begin{Pista}
+\textbf{Reglas prácticas.} (1) Separe la prueba antes de empezar y no la mire. (2) Elija con
+validación, nunca con prueba. (3) Cuente todos los ensayos, también los que no reporta. (4) Las
+diferencias del tamaño del ruido no deciden nada: varias semillas o más validación. (5) Reporte
+la exactitud en prueba, medida una vez, con el espacio de búsqueda y el número de ensayos.
+\end{Pista}
+
+\begin{Mision}{Optuna en la práctica y ensayos en paralelo}{60}
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Concepto} & \textbf{En Optuna}\\
+\midrule
+historial de ensayos & \texttt{Study}\\
+un ensayo y su $\lambda$ & \texttt{Trial}, \texttt{trial.suggest\_float(...)}\\
+$f(\lambda)$: entrenar y medir en validación & la función objetivo\\
+estrategia de búsqueda & \texttt{GridSampler}, \texttt{RandomSampler}, \texttt{TPESampler}\\
+parada temprana & \texttt{MedianPruner}, \texttt{HyperbandPruner}\\
+historial compartido & \texttt{JournalStorage}, \texttt{RDBStorage}\\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{lstlisting}
+import optuna
+
+Study = optuna.create_study(
+    direction="maximize",                          # maximizar la exactitud
+    sampler=optuna.samplers.TPESampler(seed=0),    # cómo proponer
+    pruner=optuna.pruners.MedianPruner(),          # cuándo cortar
+)
+# Study.optimize(Objective, n_trials=32) llama 32 veces a Objective(Trial)
+\end{lstlisting}
+\textbf{En paralelo}: los ensayos son independientes, así que varios procesos cargan \emph{el
+mismo estudio} desde un almacenamiento compartido y cada uno pide su siguiente ensayo, sin
+planificador central. Rejilla y azar se reparten sin pérdida; los métodos con historial (TPE) son
+secuenciales por naturaleza, y con $k$ ensayos en curso cada propuesta usa menos información.
+\begin{center}
+\begin{tikzpicture}[
+  P/.style={draw=RosaProfundo,fill=RosaPolvo,rounded corners=3pt,minimum width=2.2cm,minimum height=0.7cm,font=\small},
+  H/.style={draw=Ciruela,fill=RosaClaro,rounded corners=3pt,minimum width=7cm,minimum height=0.8cm,font=\small\bfseries,text=Ciruela}]
+  \foreach \I/\X/\T in {1/0/proceso 1,2/3.2/proceso 2,3/6.4/proceso k}{
+    \node[P] (Pr\I) at (\X,0) {\T};
+  }
+  \node[H] (J) at (3.2,-2) {historial compartido (bitácora o base de datos)};
+  \foreach \I in {1,2,3}{
+    \draw[{Stealth}-{Stealth},thick,RosaFuerte] (Pr\I)--(J);
+  }
+\end{tikzpicture}
+\end{center}
+En un clúster como Kabré: un \textbf{arreglo de trabajos de Slurm}, una GPU por proceso y el
+historial en el directorio personal, que ven todos los nodos (con cientos de procesos, una base
+de datos como PostgreSQL con \texttt{RDBStorage} aguanta más que un archivo).
+\begin{lstlisting}
+#SBATCH --partition=nukwa-l40s
+#SBATCH --array=0-7          # 8 tareas, una por GPU
+#SBATCH --gres=gpu:1
+python3 -m course_hpc.optuna_worker ~/optuna/cifar.log cifar \
+    results/tuning_from_notebook.py --trials 10
+\end{lstlisting}
+\textbf{Ojo en Colab}: los dos procesos comparten \emph{una} GPU; corren a la vez, pero cada
+ensayo tarda más. Para que el paralelismo rinda, cada proceso necesita su propio dispositivo. Las
+mismas piezas existen en Ray Tune, Ax, SMAC o KerasTuner.
+\end{Mision}
+
+\begin{Mision}{Ejercicio de la lección y resumen}{40}
+El ejercicio del cuaderno tiene tres partes: un espacio \textbf{condicional} (optimizador
+\texttt{adamw} o \texttt{sgd}, con \texttt{lr} y \texttt{momentum} según el caso), un objetivo
+que \textbf{informa por época y poda}, y una medición final en prueba que se hace \textbf{una
+sola vez}. Después, el estudio con poda entrena una fracción de las épocas que haría sin podar,
+y la exactitud en prueba puede salir menor o mayor que la de validación sin que haya nada que
+arreglar: lo que no se puede es volver a cambiar el espacio porque la prueba salió mal.
+\textbf{Para explorar}: ampliar el ancho hasta 128 y repetir TPE; repetir la medición del sesgo
+con los ensayos de TPE (la brecha cambia porque TPE junta muchos ensayos casi igual de buenos).
+\end{Mision}
+
+\begin{Jefe}{Cazador de hiperparámetros}{100}
+\begin{enumerate}
+  \item ¿Qué diferencia hay entre un parámetro y un hiperparámetro, y por qué evaluar uno es caro?
+  \item Con 4 hiperparámetros y 32 ensayos, ¿cuántos valores de \texttt{lr} prueba una rejilla y cuántos el azar?
+  \item ¿Qué hace TPE con el historial y por qué sus 10 primeros ensayos son al azar?
+  \item ¿Qué ensayos buenos podría podar por error el \texttt{MedianPruner}?
+  \item Si elige el mejor de 64 ensayos con el conjunto de prueba, ¿con qué datos se da cuenta de que se engañó?
+  \item Con 500 ejemplos en total, ¿prefiere 100 de validación o 5 pliegues?
+  \item Con 8 procesos y 16 ensayos en total, ¿cuánto se parece TPE al azar?
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Cazador de hiperparámetros}
+\end{Jefe}
+
+% ============================================================
+% PARTE 3: I/O CIENTIFICO
+% ============================================================
+\section{I/O científico: HDF5, compresión y formatos de modelos}
+
+\emph{Fuente: \texttt{luis-carlos-n-todd/io} (presentación \texttt{io.pdf} de 44 diapositivas,
+cuadernos \texttt{01-hdf5}, \texttt{02-formatos-modelos}, \texttt{03-gguf-cuantizacion} y
+\texttt{escribir\_paralelo.py}).}
+
+\begin{Mision}{Leer y escribir también cuesta}{40}
+Preguntas para arrancar: ¿cuánto de tu trabajo en el clúster es I/O? ¿qué pasa con un CSV o un
+\texttt{.pt} sin contexto? La respuesta son los \textbf{formatos autodescriptivos}: metadatos
+\emph{dentro} del archivo, portables entre lenguajes y máquinas, binarios, comprimidos, con lectura
+parcial y reproducibles.
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & \textbf{CSV / JSON} & \textbf{HDF5}\\
+\midrule
+Tamaño & grande & compacto\\
+Flotantes & se redondean & exactos\\
+Metadatos & aparte & dentro\\
+Leer un trozo & todo el archivo & solo el trozo\\
+Escritura en paralelo & no & sí (MPI-IO)\\
+\bottomrule
+\end{tabular}
+\end{center}
+El texto plano sigue siendo bueno para cosas pequeñas.
+\end{Mision}
+
+\begin{Mision}{HDF5: un sistema de archivos dentro de un archivo}{70}
+\begin{center}
+\begin{tikzpicture}[
+  N/.style={draw=RosaProfundo,fill=RosaPolvo,rounded corners=3pt,font=\small,inner sep=3pt},
+  D/.style={draw=Ciruela,fill=RosaClaro,rounded corners=3pt,font=\footnotesize,inner sep=3pt},
+  A/.style={draw=RosaChicle,dashed,font=\scriptsize,inner sep=2pt,text=Ciruela}]
+  \node[N] (R) at (0,0) {/ (raíz)};
+  \node[A] (AR) at (3.6,0) {código = mi\_sim v1.2};
+  \node[N] (G) at (2.6,-1.3) {paso\_0010 (grupo)};
+  \node[D] (T) at (0.2,-2.7) {temperatura 1000$\times$1000 f8};
+  \node[D] (V) at (5.4,-2.7) {velocidad 1000$\times$1000$\times$3 f8};
+  \node[A] (AT) at (0.2,-3.5) {unidades = K};
+  \draw[thick,RosaFuerte] (R)--(G); \draw[thick,RosaFuerte] (G)--(T); \draw[thick,RosaFuerte] (G)--(V);
+  \draw[dashed,RosaChicle] (R)--(AR); \draw[dashed,RosaChicle] (T)--(AT);
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+  \item \textbf{Grupos}: carpetas.
+  \item \textbf{Datasets}: arreglos N-D con tipo.
+  \item \textbf{Atributos}: metadatos pequeños (líneas punteadas en el dibujo).
+  \item \textbf{Chunks}: los bloques en que se guarda un dataset.
+\end{itemize}
+\begin{lstlisting}
+import h5py
+import numpy as np
+
+with h5py.File("sim.h5", "w") as File:
+    File.attrs["codigo"] = "mi_sim v1.2"
+    Group = File.create_group("paso_0010")
+    Dataset = Group.create_dataset("temperatura", data=np.random.rand(1000, 1000),
+                                   chunks=(100, 100), compression="gzip")
+    Dataset.attrs["unidades"] = "K"
+
+with h5py.File("sim.h5", "r") as File:
+    Block = File["paso_0010/temperatura"][:100, :100]   # solo lee ese trozo
+\end{lstlisting}
+Para inspeccionar desde la terminal: \texttt{h5ls -r sim.h5} (estructura) y \texttt{h5dump -H
+sim.h5} (solo encabezados). En el cuaderno, \texttt{File.visititems(...)} recorre el archivo igual
+que \texttt{h5ls -r}.
+\end{Mision}
+
+\begin{Mision}{Chunking: leer solo lo necesario}{60}
+El dataset se guarda en bloques; cada chunk se lee y se comprime \emph{por separado}, y
+\textbf{sin chunking no hay compresión}. Con un dataset de $1000\times1000$ y chunks de
+$250\times250$, la lectura \texttt{T[:100, :100]} toca \textbf{1 de 16} chunks.
+\begin{center}
+\begin{tikzpicture}[x=0.9cm,y=0.9cm]
+  \fill[RosaPolvo] (0,3) rectangle (1,4);
+  \foreach \I in {0,...,4}{
+    \draw[Ciruela] (\I,0)--(\I,4); \draw[Ciruela] (0,\I)--(4,\I);
+  }
+  \draw[RosaFuerte,very thick] (0,3) rectangle (0.4,3.4);
+  \node[font=\scriptsize,text=Ciruela] at (2,-0.5) {16 chunks de 250$\times$250};
+  \node[font=\scriptsize,text=RosaProfundo,align=left,anchor=west] at (4.3,2.4) {rosa: el único chunk};
+  \node[font=\scriptsize,text=RosaProfundo,anchor=west] at (4.3,2.0) {que se descomprime};
+\end{tikzpicture}
+\end{center}
+\textbf{Regla}: la forma del chunk $\approx$ la forma de la lectura. En el cuaderno, para leer una
+\emph{columna} \texttt{d[:, 0]}, chunks cuadrados \texttt{(100, 100)} tocan 10 chunks, mientras
+que chunks por filas \texttt{(1, 1000)} tocan los 1000: la lectura de una fila favorece a los
+chunks por filas y la de una columna, a los cuadrados.
+\end{Mision}
+
+\begin{Mision}{Compresión: el mismo compresor, distinta estructura}{80}
+Los datos pasan por una \textbf{tubería de filtros} chunk por chunk:
+\begin{center}
+\begin{tikzpicture}[
+  B/.style={draw=RosaProfundo,fill=RosaPolvo,rounded corners=3pt,minimum height=0.8cm,
+            minimum width=2.1cm,font=\small}]
+  \node[B] (A) at (0,0) {chunk f64};
+  \node[B] (S) at (3.1,0) {shuffle};
+  \node[B] (C) at (6.2,0) {compresor};
+  \node[B] (D) at (9.1,0) {disco};
+  \draw[-{Stealth},thick,RosaFuerte] (A)--(S); \draw[-{Stealth},thick,RosaFuerte] (S)--(C);
+  \draw[-{Stealth},thick,RosaFuerte] (C)--(D);
+\end{tikzpicture}
+\end{center}
+\begin{center}
+\begin{tabular}{@{}llcl@{}}
+\toprule
+\textbf{Filtro} & \textbf{Qué hace} & \textbf{Pérdida} & \textbf{Dónde}\\
+\midrule
+gzip (deflate) & LZ77 + Huffman & no & estándar\\
+LZF & LZ rápido, comprime menos & no & h5py\\
+shuffle & agrupa bytes por posición & no & estándar\\
+Blosc / Blosc2 & shuffle + LZ4/Zstd, multihilo & no & hdf5plugin\\
+ZFP, SZ & flotantes con error acotado & \textbf{sí} & hdf5plugin\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{¿Por qué funciona el shuffle?} Valores vecinos (300,0127; 300,0254; \dots) comparten los
+bytes altos (signo, exponente y mantisa alta). \emph{Shuffle no comprime}: reordena los bytes para
+que, en vez de intercalarse con el ruido, los bytes iguales queden juntos y gzip encuentre
+secuencias largas repetidas. En el cuaderno, los 3 bytes más significativos casi no varían y los
+5 bajos son ruido.
+
+\textbf{Demo} (campo $2000\times2000$ de \texttt{float64} con ruido, chunks $250\times250$):
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[ybar,width=10cm,height=5.4cm,bar width=0.9cm,ymin=0,ymax=7,
+  symbolic x coords={a,b,c,d},xtick=data,
+  xticklabels={{sin compresión (32,0 MB)},{gzip (27,8 MB)},{gzip + shuffle (21,0 MB)},{ZFP $\le10^{-3}$ (5,8 MB)}},
+  x tick label style={font=\scriptsize,text width=2.3cm,align=center},
+  ylabel={razón de compresión},nodes near coords,every node near coord/.append style={font=\footnotesize},
+  grid=major,grid style={RosaPolvo!50},tick label style={font=\footnotesize}]
+  \addplot[fill=RosaChicle,draw=RosaProfundo] coordinates {(a,1.0)(b,1.1)(c,1.5)(d,5.5)};
+\end{axis}
+\end{tikzpicture}
+\end{center}
+Tiempos de escritura: 13, 520, 320 y 100 ms; error máximo: 0, 0, 0 y $4{,}1\cdot10^{-4}$.
+Conclusiones: shuffle comprime más \emph{y} más rápido; \textbf{la compresión depende de los datos,
+no solo del compresor}.
+\begin{lstlisting}
+import h5py, hdf5plugin
+
+# sin perdida
+File.create_dataset("T", data=Field, chunks=(250, 250), compression="gzip", shuffle=True)
+# con perdida, error acotado
+File.create_dataset("T", data=Field, chunks=(250, 250), **hdf5plugin.Zfp(accuracy=1e-3))
+\end{lstlisting}
+ZFP da 5$\times$ menos espacio con error de $10^{-3}$ K sobre $\sim$300 K. La pregunta de fondo:
+\textbf{¿cuánto error tolera tu ciencia a cambio de espacio?} (el cuaderno barre la precisión de ZFP
+de $10^{-1}$ a $10^{-6}$ y grafica espacio frente a error).
+\end{Mision}
+
+\begin{Mision}{Formatos de modelos de inteligencia artificial}{80}
+Un modelo entrenado son \textbf{pesos} (nombre $\to$ tensor) y, a veces, un \textbf{grafo} (qué
+operaciones y en qué orden).
+\begin{center}
+\small
+\begin{tabular}{@{}llccl@{}}
+\toprule
+\textbf{Formato} & \textbf{Guarda} & \textbf{Carga segura} & \textbf{mmap/parcial} & \textbf{Uso}\\
+\midrule
+pickle & objetos de Python & no & no & prototipos\\
+HDF5 & pesos + jerarquía + atributos & sí & sí & Keras, ciencia\\
+safetensors & solo pesos & sí & sí & Hugging Face\\
+ONNX & pesos + grafo & sí & parcial & despliegue\\
+GGUF & pesos cuantizados + tokenizador & sí & sí & llama.cpp\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{pickle: cargar = ejecutar.} \texttt{pickle.load} llama a lo que diga \texttt{\_\_reduce\_\_};
+la demo solo imprime, pero en lugar de \texttt{print} podría ser \texttt{os.system}. Un
+\texttt{.pt} o \texttt{.pkl} descargado puede correr cualquier cosa. En PyTorch, usar
+\texttt{torch.load(..., weights\_only=True)}; y \texttt{pickletools.dis} desensambla el archivo
+\emph{sin ejecutarlo}. Regla de oro: \textbf{nunca} \texttt{pickle.load} de desconocidos.
+
+\textbf{safetensors: encabezado JSON + bytes crudos.}
+\begin{center}
+\begin{tikzpicture}[
+  B/.style={draw=RosaProfundo,minimum height=0.9cm,font=\small,inner sep=4pt}]
+  \node[B,fill=RosaChicle!60,minimum width=1.8cm] (N) at (0,0) {N (8 B)};
+  \node[B,fill=RosaPolvo,minimum width=5.2cm,right=0pt of N] (J) {JSON: dtype, shape, offsets};
+  \node[B,fill=RosaClaro,minimum width=5.4cm,right=0pt of J] (T) {bytes crudos de los tensores};
+\end{tikzpicture}
+\end{center}
+\begin{lstlisting}
+with open("modelo.safetensors", "rb") as File:
+    (N,) = struct.unpack("<Q", File.read(8))
+    Header = json.loads(File.read(N))
+    Start, End = Header["capa3.weight"]["data_offsets"]
+    File.seek(8 + N + Start)
+    W3 = np.frombuffer(File.read(End - Start), np.float32)   # un solo tensor
+\end{lstlisting}
+Sin código, solo datos, y se puede leer un tensor sin tocar el resto (mmap, shards). Con la
+librería: \texttt{safe\_open(..., framework="numpy")}.
+
+\textbf{ONNX: pesos y grafo.} Protobuf abierto; el MLP del cuaderno es el grafo
+\texttt{Gemm $\to$ Relu $\to$ Gemm $\to$ Relu $\to$ Gemm}. Se ejecuta \emph{sin} el código de Python
+que definió el modelo, exporta desde PyTorch, TensorFlow o scikit-learn, y ONNX Runtime corre en
+CPU, CUDA, TensorRT y ROCm. Si aparece el error \texttt{Unsupported IR version}, se fija
+\texttt{modelo.ir\_version}. En el cuaderno, ONNX Runtime coincide con NumPy
+(\texttt{np.allclose}); con GPU se usa \texttt{CUDAExecutionProvider} (\texttt{onnxruntime-gpu}).
+
+\textbf{GGUF: todo en un archivo} (formato de llama.cpp, 2023, LLM locales en CPU): versión,
+metadatos clave-valor (arquitectura, contexto, tokenizador), información de tensores (nombre,
+forma, tipo) y datos alineados (mmap). Frente a safetensors, incluye el \textbf{tokenizador y la
+plantilla de chat}: no hace falta un \texttt{config.json} aparte. Ojo: GGUF guarda las dimensiones
+al revés que NumPy, y \texttt{(1024, 768)} aparece como \texttt{[768, 1024]}.
+\end{Mision}
+
+\begin{Mision}{Cuantización por bloques}{70}
+La misma pregunta que ZFP: ¿cuánto error se tolera a cambio de espacio? Por cada bloque de 32 pesos:
+\[
+  s = \frac{\max\lvert x\rvert}{q_{\max}},\qquad q = \operatorname{round}\!\left(\frac{x}{s}\right),\qquad x' = q\,s
+\]
+Se guardan los enteros $q$ y \emph{una escala} $s$ (fp16) por bloque. Con 4 bits solo hay 16
+niveles; los bits por peso son $\text{bits}+16/32$ (por la escala).
+\begin{center}
+\begin{tabular}{@{}lccl@{}}
+\toprule
+\textbf{Tipo} & \textbf{bits/peso} & \textbf{4,2 M pesos} & \textbf{Error máx.}\\
+\midrule
+F32 & 32 & 16,8 MB & 0\\
+Q8\_0 & 8,5 & 4,5 MB & $10^{-3}$\\
+Q4\_0 & 4,5 & 2,4 MB & $2\cdot10^{-2}$\\
+Q4\_K\_M & mixto & --- & ---\\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{lstlisting}
+def Quantize(X, Bits, BlockSize=32):
+    QMax = 2 ** (Bits - 1) - 1                  # 8 bits -> 127, 4 bits -> 7
+    Block = X.reshape(-1, BlockSize)
+    Scale = np.abs(Block).max(axis=1, keepdims=True) / QMax
+    Q = np.clip(np.round(Block / Scale), -QMax - 1, QMax).astype(np.int8)
+    return Q, Scale.astype(np.float16)
+\end{lstlisting}
+\textbf{Un valor atípico arruina el bloque}: si un peso vale 2,0 entre 31 valores pequeños, la
+escala sube de 0,017 a 0,286, quedan usados solo 2 de 16 niveles y el error de los otros 31 pesos
+pasa de $4{,}7\cdot10^{-3}$ a $4{,}6\cdot10^{-2}$ (\textbf{10$\times$ peor}). Por eso los bloques
+son pequeños.
+\end{Mision}
+
+\begin{Mision}{I/O a escala: Lustre y HDF5 paralelo}{80}
+\textbf{Lustre} es un sistema de archivos paralelo: un servidor de metadatos (MDS/MDT: nombres,
+permisos, ubicación) y varios servidores de datos (OST) entre los que un archivo se reparte en
+franjas (\emph{striping}).
+\begin{center}
+\begin{tikzpicture}[
+  C/.style={draw=RosaProfundo,fill=RosaPolvo,rounded corners=3pt,minimum width=2.4cm,minimum height=0.7cm,font=\small},
+  M/.style={draw=Ciruela,fill=RosaClaro,rounded corners=3pt,minimum width=3.6cm,minimum height=0.7cm,font=\small},
+  O/.style={draw=RosaProfundo,fill=RosaChicle!50,minimum width=1.1cm,minimum height=0.7cm,font=\scriptsize}]
+  \node[C] (N) at (0,-0.4) {nodos de cómputo};
+  \node[M] (MD) at (6.4,1.0) {MDS: nombres y permisos};
+  \foreach \I in {1,2,3,4}{ \node[O] (O\I) at ({3.4+\I*1.5},-2.0) {OST \I}; }
+  \draw[-{Stealth},thick,RosaFuerte] (N.north east)--(MD.west);
+  \node[font=\scriptsize,text=RosaProfundo] at (2.6,0.9) {open, stat};
+  \foreach \I in {1,2,3,4}{ \draw[-{Stealth},thick,Ciruela] (N.south east)--(O\I.north); }
+  \node[font=\scriptsize,text=Ciruela] at (6.4,-2.8) {datos: un archivo en 4 franjas en paralelo};
+\end{tikzpicture}
+\end{center}
+Brilla con \textbf{pocos archivos grandes} y sufre con millones de pequeños: cada \texttt{open} o
+\texttt{stat} pega en el MDS, \emph{compartido por todos los usuarios}.
+\begin{lstlisting}
+lfs getstripe archivo.h5            # reparto actual
+lfs setstripe -c 8 -S 4M carpeta/   # 8 OSTs, franjas de 4 MB
+lfs df -h                           # espacio por OST
+\end{lstlisting}
+Buenas prácticas: empaquetar archivos pequeños (HDF5, tar, shards), evitar \texttt{ls -l} y
+\texttt{find} masivos, y dar más OSTs a los archivos grandes.
+
+\textbf{HDF5 paralelo}: la pila es aplicación (h5py, C, Fortran) $\to$ HDF5 paralelo (driver
+\texttt{mpio}) $\to$ MPI-IO (ROMIO) $\to$ Lustre/GPFS. Requiere HDF5 y h5py compilados con MPI; un
+solo archivo compartido y \textbf{cada proceso escribe su hyperslab}. Crear datasets y atributos
+es \emph{colectivo} (todos con la misma forma).
+\begin{lstlisting}
+from mpi4py import MPI
+import h5py
+import numpy as np
+
+Comm = MPI.COMM_WORLD
+Rank, Size = Comm.Get_rank(), Comm.Get_size()
+RowsPerProc, Columns = 1000, 1000
+
+with h5py.File("paralelo.h5", "w", driver="mpio", comm=Comm) as File:
+    Dataset = File.create_dataset("datos", (Size * RowsPerProc, Columns), dtype="f8")
+    Start = Rank * RowsPerProc
+    Block = np.full((RowsPerProc, Columns), Rank, dtype="f8")
+    with Dataset.collective:                    # I/O colectivo vía MPI-IO
+        Dataset[Start:Start + RowsPerProc, :] = Block
+\end{lstlisting}
+\textbf{Independiente frente a colectivo}: en el independiente, cada proceso hace muchas
+escrituras pequeñas; en el colectivo, \emph{two-phase I/O}: MPI-IO agrega las peticiones y se
+hacen pocas escrituras grandes, alineadas a Lustre. (El script del curso está marcado como
+``pendiente de probar en el clúster''; se lanza con \texttt{srun}. Es el mismo estilo SPMD de la
+parte 1, con \texttt{Rank} y \texttt{Size}.)
+\end{Mision}
+
+\begin{Mision}{Otros formatos y resumen}{40}
+\begin{center}
+\begin{tabular}{@{}lp{7.2cm}l@{}}
+\toprule
+\textbf{Formato} & \textbf{Idea} & \textbf{Cuándo}\\
+\midrule
+NetCDF-4 & convenciones (CF) sobre HDF5 & clima, océano\\
+Zarr & cada chunk es un objeto & nube (S3)\\
+Parquet & columnar, comprimido, en disco (como en el día 1) & tablas grandes\\
+ADIOS2 & I/O con staging en memoria & exaescala\\
+FASTQ & lecturas de ADN; sin pérdida (gzip) o con pérdida (FastqZip) & bioinformática\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Resumen}: formatos autodescriptivos (datos + contexto) $\cdot$ HDF5: grupos, datasets,
+atributos, chunks $\cdot$ la compresión depende de la estructura (shuffle) y del error tolerado
+(ZFP) $\cdot$ nunca \texttt{pickle.load} de desconocidos $\cdot$ cuantización: la misma pregunta
+que ZFP $\cdot$ a escala: pocos archivos grandes e I/O colectivo.
+
+\textbf{Para explorar} (ejercicios de los cuadernos): cambiar los chunks a \texttt{(50, 50)} y
+\texttt{(1000, 1000)} y mirar razón y tiempo; quitar el ruido del campo y comparar gzip con y sin
+shuffle; probar \texttt{Blosc2} y \texttt{lzf}; leer \texttt{capa2.weight} con \texttt{safe\_open};
+repetir la cuantización con bloques de 16, 64 y 256.
+\end{Mision}
+
+\begin{Jefe}{Guardián de datos}{100}
+\begin{enumerate}
+  \item ¿Por qué un \texttt{.pt} descargado puede ser peligroso y un \texttt{.safetensors} no?
+  \item ¿Qué tienen en común HDF5 y safetensors? ¿En qué difieren?
+  \item ¿Qué guarda ONNX que safetensors no?
+  \item ¿Por qué un millón de archivos de 1 KB es peor que uno de 1 GB?
+  \item ¿Qué gana HDF5 paralelo con I/O colectivo?
+  \item ¿Por qué el shuffle ayuda si no comprime nada?
+  \item ¿Por qué un peso atípico empeora todo su bloque?
+\end{enumerate}
+\par\smallskip\hfill\Insignia{Guardián de datos}
+\end{Jefe}
+
+% ============================================================
+% CIERRE
+% ============================================================
+\clearpage
+\section*{Hoja de logros y soluciones}
+\addcontentsline{toc}{section}{Hoja de logros y soluciones}
+
+\begin{center}
+\begin{tikzpicture}
+  \node[draw=Ciruela,fill=RosaClaro,rounded corners=8pt,inner sep=10pt,align=center,
+        text width=9cm,line width=1pt] {%
+    {\Large\bfseries\color{Ciruela} Experiencia del día 3}\\[4pt]
+    {\fontsize{28}{32}\selectfont\bfseries\color{RosaFuerte}\theXpTotal~XP}\\[4pt]
+    \Insignia{Mensajero MPI}\ \Insignia{Cazador de hiperparámetros}\ \Insignia{Guardián de datos}};
+\end{tikzpicture}
+\end{center}
+
+\begin{tcolorbox}[colback=RosaClaro,colframe=RosaProfundo,breakable]
+\textbf{Mensajero MPI.}
+(1) \emph{Single program, multiple data}: todos ejecutan el mismo programa y los distingue su rank.
+(2) \texttt{send} envía cualquier objeto de Python serializándolo (cómodo, para mensajes pequeños); \texttt{Send} envía la memoria de un arreglo de NumPy sin copiarla (para datos grandes, mucho más rápido).
+(3) Cada uno espera un mensaje que el otro nunca envía, porque \texttt{recv} es bloqueante; se evita con \texttt{sendrecv} o con \texttt{isend}/\texttt{irecv}.
+(4) \texttt{reduce} deja el resultado solo en el proceso raíz; \texttt{allreduce} lo deja en todos, y es el que se usa para sumar gradientes.
+(5) Los procesos se turnan los mismos 4 núcleos y ya no se gana velocidad.
+\end{tcolorbox}
+
+\begin{tcolorbox}[colback=RosaClaro,colframe=RosaProfundo,breakable]
+\textbf{Cazador de hiperparámetros.}
+(1) Los parámetros (pesos) los aprende el gradiente; los hiperparámetros se fijan antes y no tienen gradiente, así que cada evaluación es un entrenamiento completo.
+(2) La rejilla prueba 2 o 4 valores de \texttt{lr}; el azar prueba 32.
+(3) TPE separa los ensayos en buenos y malos y propone donde $\ell(x)/g(x)$ es grande; necesita unos ensayos al azar para tener con qué separar.
+(4) Uno que empieza lento y termina bien, por ejemplo con tasa de aprendizaje pequeña, porque se decide con información parcial.
+(5) Con ninguno: ya no quedan datos nuevos; por eso se elige con validación y la prueba se mide una vez.
+(6) 5 pliegues: con tan pocos datos, 100 de validación son muy ruidosos y desperdician datos (cuesta 5 veces más por ensayo).
+(7) Se parece mucho al azar: con 8 ensayos en curso a la vez, casi todas las propuestas se hacen con muy poco historial.
+\end{tcolorbox}
+
+\begin{tcolorbox}[colback=RosaClaro,colframe=RosaProfundo,breakable]
+\textbf{Guardián de datos.}
+(1) \texttt{pickle.load} ejecuta código arbitrario (\texttt{\_\_reduce\_\_}); safetensors solo contiene un encabezado JSON y bytes crudos, sin código.
+(2) Los dos son autodescriptivos y permiten leer un tensor sin tocar el resto; HDF5 guarda jerarquía, atributos y chunks, safetensors solo pesos.
+(3) El grafo de operaciones, así que se ejecuta sin el código original.
+(4) Cada \texttt{open}/\texttt{stat} pega en el MDS compartido, y un archivo grande se reparte en franjas entre varios OST.
+(5) MPI-IO agrega las peticiones: pocas escrituras grandes y alineadas a Lustre, en vez de muchas pequeñas.
+(6) Reordena los bytes para agrupar los bytes altos casi constantes, y así gzip encuentra secuencias largas repetidas.
+(7) Estira la escala del bloque: los demás pesos usan muy pocos de los 16 niveles y su error crece unas 10 veces.
+\end{tcolorbox}
+
+\end{document}
